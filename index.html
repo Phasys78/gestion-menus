@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#16a34a">
+  <title>Gestion des menus — Repas, courses et Google Calendar</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🍽️</text></svg>">
+  <link rel="stylesheet" href="style.css">
+  <!-- Google Identity Services : connexion directe à Google Calendar (optionnelle) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-emoji" aria-hidden="true">🍽️</span>
+    <div>
+      <h1>Gestion des menus</h1>
+      <p class="subtitle">Plats · féculents · légumes · liste de courses · Google Calendar</p>
+    </div>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Sections de l'application">
+  <button class="tab active" type="button" role="tab" data-tab="catalogue"><span class="tab-ico" aria-hidden="true">📖</span><span class="tab-txt">Catalogue</span></button>
+  <button class="tab" type="button" role="tab" data-tab="planning"><span class="tab-ico" aria-hidden="true">🗓️</span><span class="tab-txt">Planning</span></button>
+  <button class="tab" type="button" role="tab" data-tab="courses"><span class="tab-ico" aria-hidden="true">🛒</span><span class="tab-txt">Courses</span><span class="badge" id="badge-courses" hidden>0</span></button>
+  <button class="tab" type="button" role="tab" data-tab="history"><span class="tab-ico" aria-hidden="true">🕘</span><span class="tab-txt">Historique</span></button>
+  <button class="tab" type="button" role="tab" data-tab="options"><span class="tab-ico" aria-hidden="true">⚙️</span><span class="tab-txt">Options</span></button>
+</nav>
+
+<main>
+  <!-- ==================== CATALOGUE ==================== -->
+  <section id="tab-catalogue" class="tab-panel" role="tabpanel">
+    <div class="segmented segmented-3" id="catalogue-switch">
+      <button class="seg active" type="button" data-cat="plats">Plats <span class="seg-count" id="count-plats">0</span></button>
+      <button class="seg" type="button" data-cat="feculents">Féculents <span class="seg-count" id="count-feculents">0</span></button>
+      <button class="seg" type="button" data-cat="legumes">Légumes <span class="seg-count" id="count-legumes">0</span></button>
+    </div>
+
+    <div class="panel-head">
+      <h2 id="catalogue-title">Plats principaux</h2>
+      <button class="btn primary" type="button" id="btn-add-item">＋ Ajouter un plat principal</button>
+    </div>
+
+    <div id="catalogue-list" class="cards"></div>
+  </section>
+
+  <!-- ==================== PLANNING ==================== -->
+  <section id="tab-planning" class="tab-panel" role="tabpanel" hidden>
+    <div class="weeknav">
+      <button class="btn icon" type="button" id="btn-prev-week" aria-label="7 jours précédents">‹</button>
+      <div class="weeklabel">
+        <strong id="week-label">Repas</strong>
+        <span class="hint" id="week-sublabel"></span>
+      </div>
+      <button class="btn icon" type="button" id="btn-next-week" aria-label="7 jours suivants">›</button>
+    </div>
+
+    <div class="week-actions">
+      <button class="btn ghost small" type="button" id="btn-start-date">↺ Retour à la date de départ</button>
+      <span class="hint">Plat principal, féculent et légume sont tous facultatifs.</span>
+    </div>
+
+    <div id="planning-list" class="days"></div>
+
+    <section class="panel cal-panel">
+      <h2>📆 Google Calendar</h2>
+      <p class="hint" id="ics-info">Aucun repas planifié pour le moment.</p>
+
+      <button class="btn primary big" type="button" id="btn-gcal-send" disabled>📤 Envoyer vers Google Calendar</button>
+      <p class="hint" id="gcal-send-info"></p>
+      <p class="inline-msg" id="gcal-send-msg" hidden></p>
+
+      <button class="btn big" type="button" id="btn-ics">⬇️ Exporter le fichier .ics (solution de secours)</button>
+      <details class="howto">
+        <summary>Comment importer le fichier .ics dans Google Calendar ?</summary>
+        <ol>
+          <li>Ouvre <strong>calendar.google.com</strong> sur un ordinateur.</li>
+          <li>Clique sur la roue ⚙️ en haut à droite, puis sur <strong>Paramètres</strong>.</li>
+          <li>Dans le menu de gauche, choisis <strong>Importer et exporter</strong>.</li>
+          <li>Sélectionne le fichier <strong>.ics</strong> téléchargé, choisis le calendrier, puis clique sur <strong>Importer</strong>.</li>
+          <li>Les repas apparaissent aux heures et durées configurées dans l'onglet <strong>Options</strong>.</li>
+        </ol>
+      </details>
+    </section>
+  </section>
+
+  <!-- ==================== COURSES ==================== -->
+  <section id="tab-courses" class="tab-panel" role="tabpanel" hidden>
+    <div class="courses-bar">
+      <div class="courses-summary">
+        <strong id="courses-count">0 article</strong>
+        <span class="hint" id="courses-progress"></span>
+      </div>
+      <p class="scope" id="courses-scope"></p>
+      <div class="courses-actions">
+        <button class="btn small" type="button" id="btn-check-all">✓ Tout cocher</button>
+        <button class="btn small" type="button" id="btn-uncheck-all">Tout décocher</button>
+        <button class="btn small" type="button" id="btn-copy">📋 Copier</button>
+        <button class="btn small" type="button" id="btn-print">🖨️ Imprimer</button>
+      </div>
+    </div>
+    <div class="progress" aria-hidden="true"><div class="progress-fill" id="courses-bar-fill"></div></div>
+
+    <form class="manual-form" id="manual-form">
+      <input type="text" id="manual-name" placeholder="Ajouter un article (ex. papier toilette)" required maxlength="80" autocomplete="off">
+      <div class="manual-row">
+        <input type="number" id="manual-qty" placeholder="Qté" min="0" step="any" inputmode="decimal" value="1" aria-label="Quantité">
+        <input type="text" id="manual-unit" placeholder="Unité" list="units-list" value="pièce" autocomplete="off" aria-label="Unité">
+        <input type="text" id="manual-aisle" placeholder="Rayon (optionnel)" list="aisles-list" autocomplete="off" aria-label="Rayon">
+        <button class="btn primary" type="submit">＋ Ajouter</button>
+      </div>
+    </form>
+
+    <div id="courses-list" class="courses"></div>
+  </section>
+
+  <!-- ==================== HISTORIQUE ==================== -->
+  <section id="tab-history" class="tab-panel" role="tabpanel" hidden>
+    <div class="panel-head">
+      <h2>🕘 Repas sauvegardés</h2>
+      <span class="hint" id="history-count"></span>
+    </div>
+    <p class="hint">Un seul repas est conservé par date et par créneau (midi / soir) : la dernière saisie remplace la précédente.</p>
+    <div id="history-list" class="history"></div>
+  </section>
+
+  <!-- ==================== OPTIONS ==================== -->
+  <section id="tab-options" class="tab-panel" role="tabpanel" hidden>
+    <section class="panel">
+      <h2>📅 Date de début des repas</h2>
+      <p class="hint">Les 7 jours affichés dans le Planning démarrent à cette date (ce n'est pas obligatoirement un lundi).</p>
+      <div class="options-grid">
+        <label class="field">
+          <span>Date de début</span>
+          <input type="date" id="opt-start">
+        </label>
+        <button class="btn" type="button" id="btn-next-monday">↺ Réinitialiser au lundi prochain</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>🕛 Horaires des repas (export .ics)</h2>
+      <p class="hint">Utilisés pour créer les événements dans Google Calendar.</p>
+      <div class="options-grid">
+        <label class="field">
+          <span>Midi — heure de début</span>
+          <input type="time" id="opt-midi-start" step="300">
+        </label>
+        <label class="field">
+          <span>Midi — durée (minutes)</span>
+          <input type="number" id="opt-midi-duration" min="5" max="600" step="5" inputmode="numeric">
+        </label>
+        <label class="field">
+          <span>Soir — heure de début</span>
+          <input type="time" id="opt-soir-start" step="300">
+        </label>
+        <label class="field">
+          <span>Soir — durée (minutes)</span>
+          <input type="number" id="opt-soir-duration" min="5" max="600" step="5" inputmode="numeric">
+        </label>
+      </div>
+      <p class="hint" id="opt-preview"></p>
+    </section>
+
+    <section class="panel" id="gcal-panel">
+      <h2>📆 Connexion directe à Google Calendar</h2>
+      <p class="hint">En complément de l'export .ics : envoie les repas directement dans ton agenda Google. Gratuit et 100 % dans le navigateur.</p>
+      <label class="field">
+        <span>Google Client ID (OAuth 2.0)</span>
+        <input type="text" id="opt-gcal-clientid" placeholder="1234567890-xxxxxxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Calendrier cible</span>
+        <input type="text" id="opt-gcal-calendar" placeholder="primary (ou ID d’un calendrier partagé)" autocomplete="off" spellcheck="false">
+      </label>
+      <p class="hint">« primary » = ton agenda principal. Pour un calendrier partagé (ex. « Repas famille ») : Google Calendar → ⚙️ Paramètres du calendrier → « Intégrer le calendrier » → copie l’ID (du type <code>xxxx@group.calendar.google.com</code>). Ce calendrier doit être partagé en « Modifier » avec ton compte.</p>
+      <p class="hint">Comment obtenir le Client ID gratuitement : <a href="GUIDE_GOOGLE_CALENDAR.md" target="_blank" rel="noopener">GUIDE_GOOGLE_CALENDAR.md</a></p>
+      <div class="gcal-row">
+        <span class="gcal-status" id="gcal-status"><span class="dot" aria-hidden="true"></span><span id="gcal-status-text">Déconnecté</span></span>
+        <div class="gcal-actions">
+          <button class="btn primary" type="button" id="btn-gcal-connect">Se connecter à Google Calendar</button>
+          <button class="btn ghost" type="button" id="btn-gcal-disconnect" hidden>Se déconnecter</button>
+        </div>
+      </div>
+      <p class="inline-msg" id="gcal-msg" hidden></p>
+    </section>
+
+    <section class="panel" id="ai-panel">
+      <h2>🤖 Assistant ingrédients (IA)</h2>
+      <p class="hint">Optionnel. Un seul fournisseur est utilisé : celui sélectionné ci-dessous. Aucun repli automatique vers un autre fournisseur ni vers un modèle payant. Délai maximal par essai : 12 s.</p>
+
+      <label class="field">
+        <span>Fournisseur</span>
+        <select id="opt-ai-provider">
+          <option value="openrouter">OpenRouter (gratuit)</option>
+          <option value="gemini">Gemini API (gratuit)</option>
+        </select>
+      </label>
+
+      <div class="ai-block" id="ai-block-openrouter">
+        <label class="field">
+          <span>Clé API OpenRouter</span>
+          <input type="password" id="opt-ai-key" placeholder="sk-or-v1-…" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="hint">Clé gratuite sur <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>.</p>
+        <label class="field">
+          <span>Modèle OpenRouter</span>
+          <input type="text" id="opt-ai-model" value="openrouter/free" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+
+      <div class="ai-block" id="ai-block-gemini" hidden>
+        <label class="field">
+          <span>Clé API Gemini</span>
+          <input type="password" id="opt-ai-gemini-key" placeholder="AIza…" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="hint">Clé gratuite sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (palier gratuit avec quotas quotidiens).</p>
+        <label class="field">
+          <span>Modèle Gemini</span>
+          <input type="text" id="opt-ai-gemini-model" list="gemini-models" value="gemini-3.5-flash-lite" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+
+      <p class="hint">Les clés restent dans ce navigateur (localStorage) : à éviter sur un ordinateur partagé.</p>
+      <p class="inline-msg" id="ai-msg" hidden></p>
+    </section>
+
+    <section class="panel" id="preset-panel">
+      <h2>📚 Catalogue usuel</h2>
+      <p class="hint">15 plats principaux, 15 féculents et 15 légumes de la cuisine française du quotidien, avec leurs ingrédients pour 4 personnes. Les éléments déjà présents (même nom) sont ignorés : rien n'est écrasé ni supprimé.</p>
+      <div class="gcal-actions">
+        <button class="btn" type="button" id="btn-preset">📚 Charger le catalogue usuel</button>
+        <button class="btn" type="button" id="btn-ai-preset">✨ Générer le catalogue usuel avec l'IA</button>
+      </div>
+      <p class="inline-msg" id="preset-msg" hidden></p>
+    </section>
+
+    <section class="panel" id="data-panel">
+      <h2>💾 Sauvegarde et partage</h2>
+      <p class="hint">Exporte toutes tes données dans un seul fichier (catalogue, repas enregistrés, liste de courses, réglages) pour les sauvegarder ou les donner à un proche. Tes clés API et ton Client ID Google ne sont jamais inclus dans le fichier.</p>
+      <div class="gcal-actions">
+        <button class="btn" type="button" id="btn-export-data">⬇️ Exporter mes données (.json)</button>
+        <button class="btn" type="button" id="btn-import-data">⬆️ Importer des données</button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+      </div>
+      <p class="inline-msg" id="data-msg" hidden></p>
+    </section>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>💾 Tout est sauvegardé automatiquement dans ce navigateur.</span>
+  <button class="linkbtn" type="button" id="btn-reset">Réinitialiser les données</button>
+</footer>
+
+<!-- ==================== MODALE : FICHE PLAT / FÉCULENT / LÉGUME ==================== -->
+<div id="modal" class="modal-root" hidden>
+  <div class="modal-backdrop" data-close-modal></div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-header">
+      <h3 id="modal-title">Nouveau plat principal</h3>
+      <button class="modal-close" type="button" id="modal-close" aria-label="Fermer">×</button>
+    </div>
+    <form id="item-form" class="modal-body" novalidate>
+      <label class="field">
+        <span>Catégorie</span>
+        <select id="item-category">
+          <option value="plats">Plat principal</option>
+          <option value="feculents">Féculent</option>
+          <option value="legumes">Légume</option>
+        </select>
+      </label>
+      <div class="name-block">
+        <label class="field">
+          <span>Nom</span>
+          <input type="text" id="item-name" required maxlength="80" placeholder="Ex. Poulet rôti" autocomplete="off">
+        </label>
+        <button class="btn" type="button" id="btn-suggest-ing" title="Demande à OpenRouter de proposer les ingrédients">✨ Proposer les ingrédients</button>
+      </div>
+      <p class="inline-msg" id="ai-suggest-msg" hidden></p>
+      <label class="field">
+        <span>Nombre de personnes de base</span>
+        <input type="number" id="item-persons" min="1" max="50" step="1" value="4" required inputmode="numeric">
+      </label>
+      <div class="ing-head">
+        <h4>Ingrédients</h4>
+        <span class="hint">Quantités pour le nombre de personnes de base</span>
+      </div>
+      <div id="ing-rows" class="ing-rows"></div>
+      <button type="button" class="btn small" id="btn-add-ing">＋ Ajouter un ingrédient</button>
+      <div class="modal-footer">
+        <button type="button" class="btn ghost" id="btn-cancel">Annuler</button>
+        <button type="submit" class="btn primary">Enregistrer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<datalist id="units-list"></datalist>
+<datalist id="aisles-list"></datalist>
+<datalist id="ingredients-list"></datalist>
+<datalist id="gemini-models"></datalist>
+
+<script src="app.js"></script>
+</body>
+</html>
+

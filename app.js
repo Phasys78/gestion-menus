@@ -1,0 +1,3148 @@
+'use strict';
+
+/* =========================================================
+   Gestion des menus — V2
+   HTML + CSS + JavaScript, 100 % local (localStorage).
+   V2 : plats / féculents / légumes, repas enregistrés par date
+        (historique), options d'horaires et de date de début,
+        export .ics paramétrable.
+   Les données de la V1 (clé « gestionMenus.v1 ») ne sont jamais
+   modifiées : elles sont migrées vers la clé « gestionMenus.v2 ».
+   ========================================================= */
+
+/* ---------- Constantes ---------- */
+
+const STORAGE_KEY = 'gestionMenus.v2';
+const LEGACY_KEY = 'gestionMenus.v1';
+
+/* Google Calendar (API + Google Identity Services) */
+const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+const GCAL_API = 'https://www.googleapis.com/calendar/v3';
+const GCAL_APP_TAG = 'gestion-menus';
+const TOKEN_KEY = 'gestionMenus.googleToken';
+
+/* Assistant ingrédients (OpenRouter ou Gemini) */
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const DEFAULT_AI_MODEL = 'openrouter/free';
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_MODEL_SUGGESTIONS = ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-neon', 'gemini-4-carbon'];
+const AI_TIMEOUT_MS = 12000; /* délai maximal par requête IA (ms) */
+
+const UNITS = ['g', 'kg', 'ml', 'cl', 'l', 'pièce', 'tranche', 'gousse', 'botte', 'boîte', 'sachet', 'cube', 'c. à soupe', 'c. à café', 'pincée'];
+
+/* Clés normalisées (sans accents) -> pluriel affiché */
+const PLURALS = {
+  piece: 'pièces',
+  gousse: 'gousses',
+  botte: 'bottes',
+  boite: 'boîtes',
+  sachet: 'sachets',
+  cube: 'cubes',
+  tranche: 'tranches',
+  pincee: 'pincées',
+};
+
+const AISLES = ['Fruits et légumes', 'Boucherie', 'Poissonnerie', 'Crémerie', 'Boulangerie', 'Épicerie salée', 'Épicerie sucrée', 'Surgelés', 'Boissons', 'Entretien / Droguerie', 'Autres'];
+
+const CATEGORIES = {
+  plats: {
+    key: 'plats',
+    title: 'Plats principaux',
+    short: 'Plats',
+    emoji: '🍗',
+    mealField: 'platId',
+    optionLabel: '— Plat principal —',
+    newTitle: 'Nouveau plat principal',
+    editTitle: 'Modifier le plat principal',
+    addLabel: 'Ajouter un plat principal',
+    namePlaceholder: 'Ex. Poulet rôti',
+    categoryLabel: 'Plat principal',
+  },
+  feculents: {
+    key: 'feculents',
+    title: 'Féculents',
+    short: 'Féculents',
+    emoji: '🍚',
+    mealField: 'feculentId',
+    optionLabel: '— Féculent —',
+    newTitle: 'Nouveau féculent',
+    editTitle: 'Modifier le féculent',
+    addLabel: 'Ajouter un féculent',
+    namePlaceholder: 'Ex. Riz basmati',
+    categoryLabel: 'Féculent',
+  },
+  legumes: {
+    key: 'legumes',
+    title: 'Légumes',
+    short: 'Légumes',
+    emoji: '🥦',
+    mealField: 'legumeId',
+    optionLabel: '— Légume —',
+    newTitle: 'Nouveau légume',
+    editTitle: 'Modifier le légume',
+    addLabel: 'Ajouter un légume',
+    namePlaceholder: 'Ex. Haricots verts',
+    categoryLabel: 'Légume',
+  },
+};
+
+const CATEGORY_ORDER = ['plats', 'feculents', 'legumes'];
+
+const SLOTS = [
+  { id: 'midi', label: 'Midi' },
+  { id: 'soir', label: 'Soir' },
+];
+
+const WEEKDAYS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+
+const MIN_PERSONS = 1;
+const MAX_PERSONS = 50;
+const DEFAULT_PERSONS = 4;
+const DAYS_IN_VIEW = 7;
+
+/* Mots-clés utilisés lors de la migration V1 -> V2 : un ancien « accompagnement »
+   dont le nom en contient un est rangé dans Légumes, sinon dans Féculents. */
+const LEGUME_KEYWORDS = ['haricot', 'courgette', 'salade', 'epinard', 'brocoli', 'chou', 'carotte', 'tomate', 'poivron', 'aubergine', 'ratatouille', 'poireau', 'petit pois', 'concombre', 'champignon', 'betterave', 'navet', 'fenouil', 'artichaut', 'asperge', 'endive', 'roquette', 'mache', 'legume'];
+
+/* ---------- Petits utilitaires ---------- */
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeText(str) {
+  return String(str == null ? '' : str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function capitalize(str) {
+  const s = String(str || '');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function roundQty(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function fmtQty(n) {
+  const v = roundQty(n);
+  const s = Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+  return s.replace('.', ',');
+}
+
+function pluralUnit(unit, qty) {
+  if (!unit) return '';
+  if (Number(qty) <= 1) return unit;
+  return PLURALS[normalizeText(unit)] || unit;
+}
+
+function qtyLabel(entry) {
+  const unit = pluralUnit(entry.unite, entry.quantite);
+  return (fmtQty(entry.quantite) + (unit ? ' ' + unit : '')).trim();
+}
+
+function clampPersons(value, fallback = DEFAULT_PERSONS) {
+  if (value === '' || value === null || value === undefined) return fallback;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(MAX_PERSONS, Math.max(MIN_PERSONS, n));
+}
+
+function clampDuration(value, fallback = 60) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(600, Math.max(5, n));
+}
+
+/* ---------- Dates ---------- */
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function parseDateKey(key) {
+  const parts = String(key).split('-').map(Number);
+  return new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+}
+
+function addDays(date, days) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+function mondayOf(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const offset = (d.getDay() + 6) % 7; /* lundi = 0 */
+  return addDays(d, -offset);
+}
+
+/* Lundi de la semaine suivante : mondayOf(aujourd'hui) + 7 jours */
+function defaultStartDate() {
+  return dateKey(addDays(mondayOf(new Date()), 7));
+}
+
+function shortDate(date) {
+  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()}`;
+}
+
+function dayLabel(date) {
+  return capitalize(`${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`);
+}
+
+/* « du lundi 28 décembre 2026 au dimanche 3 janvier 2027 » (7 jours à partir de start) */
+function rangeLabel(start) {
+  const end = addDays(start, DAYS_IN_VIEW - 1);
+  const first = `${WEEKDAYS[start.getDay()]} ${start.getDate()}`;
+  const last = `${WEEKDAYS[end.getDay()]} ${end.getDate()}`;
+  if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
+    return `du ${first} au ${last} ${MONTHS[end.getMonth()]} ${end.getFullYear()}`;
+  }
+  if (start.getFullYear() === end.getFullYear()) {
+    return `du ${first} ${MONTHS[start.getMonth()]} au ${last} ${MONTHS[end.getMonth()]} ${end.getFullYear()}`;
+  }
+  return `du ${first} ${MONTHS[start.getMonth()]} ${start.getFullYear()} au ${last} ${MONTHS[end.getMonth()]} ${end.getFullYear()}`;
+}
+
+/* ---------- Heures ---------- */
+
+function parseTime(value) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(value == null ? '' : value));
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (h > 23 || mi > 59) return null;
+  return { h: h, m: mi };
+}
+
+function timeLabel(value) {
+  const t = parseTime(value) || { h: 12, m: 30 };
+  return `${pad2(t.h)}h${pad2(t.m)}`;
+}
+
+function endTimeLabel(startValue, duration) {
+  const t = parseTime(startValue) || { h: 12, m: 30 };
+  const d = new Date(2000, 0, 1, t.h, t.m, 0);
+  d.setMinutes(d.getMinutes() + clampDuration(duration, 60));
+  return `${pad2(d.getHours())}h${pad2(d.getMinutes())}`;
+}
+
+function stampLabel(timestamp) {
+  const d = new Date(Number(timestamp) || Date.now());
+  return `${shortDate(d)} à ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/* ---------- État de l'application ---------- */
+
+/*
+  state = {
+    version: 2,
+    plats:       [ { id, nom, personnes, ingredients: [ { nom, quantite, unite, rayon } ] } ],
+    feculents:   [ ... ],
+    legumes:     [ ... ],
+    meals: {
+      "2026-12-28_midi": { platId, feculentId, legumeId, personnes, updatedAt },
+      "2026-12-28_soir": { ... }
+    },
+    courses: { coches: { "haricots verts|g": true }, manuels: [ { id, nom, quantite, unite, rayon } ] },
+    options: {
+      startDate: "2026-12-28",
+      midi: { start: "12:30", duration: 60 },
+      soir: { start: "19:30", duration: 60 }
+    }
+  }
+
+  Règle d'unicité : une seule entrée par clé « AAAA-MM-JJ_midi » ou
+  « AAAA-MM-JJ_soir ». Toute nouvelle saisie remplace l'ancienne.
+*/
+
+let state = null;
+
+/* État d'interface (non sauvegardé) */
+let activeCategory = 'plats';
+let viewStart = null;            /* Date : premier des 7 jours affichés */
+let editingItemId = null;
+let editingCategory = null;
+let toastTimer = null;
+let personDrafts = {};           /* personnes saisies avant le 1er choix d'un repas */
+let migrationHappened = false;
+let googleToken = null;          /* { accessToken, expiresAt } — jamais dans le localStorage */
+let aiRequestId = 0;             /* jeton anti-réponse tardive pour les appels IA */
+
+/* ---------- Valeurs par défaut ---------- */
+
+function defaultOptions() {
+  return {
+    startDate: defaultStartDate(),
+    midi: { start: '12:30', duration: 60 },
+    soir: { start: '19:30', duration: 60 },
+    google: { clientId: '', calendarId: 'primary' },
+    ai: {
+      provider: 'openrouter',
+      openRouterKey: '',
+      openRouterModel: DEFAULT_AI_MODEL,
+      geminiKey: '',
+      geminiModel: DEFAULT_GEMINI_MODEL,
+    },
+  };
+}
+
+function seedPlats() {
+  return [
+    {
+      id: 'p-poulet',
+      nom: 'Poulet rôti',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Poulet fermier', quantite: 1, unite: 'pièce', rayon: 'Boucherie' },
+        { nom: 'Ail', quantite: 3, unite: 'gousse', rayon: 'Fruits et légumes' },
+        { nom: 'Citron', quantite: 1, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Thym', quantite: 2, unite: 'c. à café', rayon: 'Épicerie salée' },
+        { nom: 'Huile d\u2019olive', quantite: 3, unite: 'c. à soupe', rayon: 'Épicerie salée' },
+      ],
+    },
+    {
+      id: 'p-bolognaise',
+      nom: 'Spaghetti bolognaise',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Spaghetti', quantite: 400, unite: 'g', rayon: 'Épicerie salée' },
+        { nom: 'Bœuf haché', quantite: 500, unite: 'g', rayon: 'Boucherie' },
+        { nom: 'Tomates concassées', quantite: 800, unite: 'g', rayon: 'Épicerie salée' },
+        { nom: 'Oignon', quantite: 2, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Ail', quantite: 2, unite: 'gousse', rayon: 'Fruits et légumes' },
+        { nom: 'Parmesan râpé', quantite: 60, unite: 'g', rayon: 'Crémerie' },
+      ],
+    },
+    {
+      id: 'p-saumon',
+      nom: 'Saumon grillé au citron',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Pavé de saumon', quantite: 4, unite: 'pièce', rayon: 'Poissonnerie' },
+        { nom: 'Citron', quantite: 2, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Ciboulette', quantite: 1, unite: 'botte', rayon: 'Fruits et légumes' },
+        { nom: 'Huile d\u2019olive', quantite: 2, unite: 'c. à soupe', rayon: 'Épicerie salée' },
+      ],
+    },
+  ];
+}
+
+function seedFeculents() {
+  return [
+    {
+      id: 'f-riz',
+      nom: 'Riz basmati',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Riz basmati', quantite: 300, unite: 'g', rayon: 'Épicerie salée' },
+        { nom: 'Bouillon de volaille', quantite: 1, unite: 'cube', rayon: 'Épicerie salée' },
+        { nom: 'Beurre', quantite: 15, unite: 'g', rayon: 'Crémerie' },
+      ],
+    },
+    {
+      id: 'f-puree',
+      nom: 'Purée maison',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Pommes de terre', quantite: 1, unite: 'kg', rayon: 'Fruits et légumes' },
+        { nom: 'Lait', quantite: 20, unite: 'cl', rayon: 'Crémerie' },
+        { nom: 'Beurre', quantite: 40, unite: 'g', rayon: 'Crémerie' },
+        { nom: 'Muscade', quantite: 1, unite: 'pincée', rayon: 'Épicerie salée' },
+      ],
+    },
+    {
+      id: 'f-patates',
+      nom: 'Pommes de terre sautées',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Pommes de terre', quantite: 800, unite: 'g', rayon: 'Fruits et légumes' },
+        { nom: 'Oignon', quantite: 1, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Beurre', quantite: 30, unite: 'g', rayon: 'Crémerie' },
+        { nom: 'Thym', quantite: 1, unite: 'c. à café', rayon: 'Épicerie salée' },
+      ],
+    },
+  ];
+}
+
+function seedLegumes() {
+  return [
+    {
+      id: 'l-haricots',
+      nom: 'Haricots verts',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Haricots verts', quantite: 600, unite: 'g', rayon: 'Fruits et légumes' },
+        { nom: 'Beurre', quantite: 20, unite: 'g', rayon: 'Crémerie' },
+        { nom: 'Ail', quantite: 1, unite: 'gousse', rayon: 'Fruits et légumes' },
+      ],
+    },
+    {
+      id: 'l-ratatouille',
+      nom: 'Ratatouille',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Courgette', quantite: 2, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Aubergine', quantite: 1, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Poivron', quantite: 2, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Tomates concassées', quantite: 400, unite: 'g', rayon: 'Épicerie salée' },
+        { nom: 'Oignon', quantite: 1, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Huile d\u2019olive', quantite: 3, unite: 'c. à soupe', rayon: 'Épicerie salée' },
+      ],
+    },
+    {
+      id: 'l-epinards',
+      nom: 'Épinards à la crème',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Épinards frais', quantite: 800, unite: 'g', rayon: 'Fruits et légumes' },
+        { nom: 'Crème fraîche', quantite: 15, unite: 'cl', rayon: 'Crémerie' },
+        { nom: 'Ail', quantite: 1, unite: 'gousse', rayon: 'Fruits et légumes' },
+        { nom: 'Muscade', quantite: 1, unite: 'pincée', rayon: 'Épicerie salée' },
+      ],
+    },
+  ];
+}
+
+function seedItemsFor(category) {
+  if (category === 'plats') return seedPlats();
+  if (category === 'feculents') return seedFeculents();
+  return seedLegumes();
+}
+
+/* Catalogue + 1 repas d'exemple + options par défaut (installation neuve) */
+function seedState() {
+  const startDate = defaultStartDate();
+  const meals = {};
+  meals[`${startDate}_soir`] = {
+    platId: 'p-poulet',
+    feculentId: 'f-riz',
+    legumeId: 'l-haricots',
+    personnes: 4,
+    updatedAt: Date.now(),
+  };
+  return {
+    version: 2,
+    plats: seedPlats(),
+    feculents: seedFeculents(),
+    legumes: seedLegumes(),
+    meals: meals,
+    courses: { coches: {}, manuels: [] },
+    options: defaultOptions(),
+  };
+}
+
+/* ---------- Normalisation (lecture défensive) ---------- */
+
+function normalizeItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nom = String(raw.nom == null ? '' : raw.nom).trim();
+  if (!nom) return null;
+  const ingredients = Array.isArray(raw.ingredients) ? raw.ingredients : [];
+  return {
+    id: String(raw.id || uid()),
+    nom: nom,
+    personnes: clampPersons(raw.personnes),
+    ingredients: ingredients
+      .filter((ing) => ing && typeof ing === 'object' && String(ing.nom || '').trim())
+      .map((ing) => ({
+        nom: String(ing.nom).trim(),
+        quantite: Math.max(0, Number(ing.quantite) || 0),
+        unite: String(ing.unite == null ? '' : ing.unite).trim(),
+        rayon: String(ing.rayon == null ? '' : ing.rayon).trim(),
+      })),
+  };
+}
+
+function normalizeOptions(raw) {
+  const base = defaultOptions();
+  if (!raw || typeof raw !== 'object') return base;
+  const out = {
+    startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.startDate || '')) ? String(raw.startDate) : base.startDate,
+    midi: { start: base.midi.start, duration: base.midi.duration },
+    soir: { start: base.soir.start, duration: base.soir.duration },
+    google: { clientId: '', calendarId: 'primary' },
+    ai: {
+      provider: 'openrouter',
+      openRouterKey: '',
+      openRouterModel: base.ai.openRouterModel,
+      geminiKey: '',
+      geminiModel: base.ai.geminiModel,
+    },
+  };
+  SLOTS.forEach((slot) => {
+    const src = raw[slot.id] && typeof raw[slot.id] === 'object' ? raw[slot.id] : {};
+    out[slot.id] = {
+      start: parseTime(src.start) ? String(src.start) : base[slot.id].start,
+      duration: clampDuration(src.duration, base[slot.id].duration),
+    };
+  });
+  if (raw.google && typeof raw.google === 'object') {
+    out.google.clientId = String(raw.google.clientId || '').trim();
+    out.google.calendarId = String(raw.google.calendarId || '').trim() || 'primary';
+  }
+  if (raw.ai && typeof raw.ai === 'object') {
+    out.ai.provider = String(raw.ai.provider || '').toLowerCase() === 'gemini' ? 'gemini' : 'openrouter';
+    out.ai.openRouterKey = String(raw.ai.openRouterKey || '').trim();
+    /* compatibilité : l'ancien champ « model » devient « openRouterModel » */
+    const legacyModel = raw.ai.openRouterModel !== undefined ? raw.ai.openRouterModel : raw.ai.model;
+    out.ai.openRouterModel = String(legacyModel || '').trim() || base.ai.openRouterModel;
+    out.ai.geminiKey = String(raw.ai.geminiKey || '').trim();
+    out.ai.geminiModel = String(raw.ai.geminiModel || '').trim() || base.ai.geminiModel;
+  }
+  return out;
+}
+
+function normalizeMeals(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  Object.keys(raw).forEach((key) => {
+    const m = /^(\d{4}-\d{2}-\d{2})_(midi|soir)$/.exec(key);
+    if (!m) return;
+    const meal = raw[key];
+    if (!meal || typeof meal !== 'object') return;
+    const clean = {
+      platId: String(meal.platId || ''),
+      feculentId: String(meal.feculentId || ''),
+      legumeId: String(meal.legumeId || ''),
+      personnes: clampPersons(meal.personnes),
+      updatedAt: Number(meal.updatedAt) || Date.now(),
+    };
+    if (!clean.platId && !clean.feculentId && !clean.legumeId) return;
+    out[`${m[1]}_${m[2]}`] = clean;
+  });
+  return out;
+}
+
+function normalizeCourses(raw) {
+  const out = { coches: {}, manuels: [] };
+  if (!raw || typeof raw !== 'object') return out;
+  if (raw.coches && typeof raw.coches === 'object') {
+    Object.keys(raw.coches).forEach((key) => {
+      if (raw.coches[key]) out.coches[key] = true;
+    });
+  }
+  if (Array.isArray(raw.manuels)) {
+    out.manuels = raw.manuels
+      .filter((m) => m && typeof m === 'object' && String(m.nom || '').trim())
+      .map((m) => ({
+        id: String(m.id || uid()),
+        nom: String(m.nom).trim(),
+        quantite: Math.max(0, Number(m.quantite) || 0),
+        unite: String(m.unite == null ? '' : m.unite).trim(),
+        rayon: String(m.rayon == null ? '' : m.rayon).trim(),
+      }));
+  }
+  return out;
+}
+
+function normalizeState(raw) {
+  const out = {
+    version: 2,
+    plats: [],
+    feculents: [],
+    legumes: [],
+    meals: {},
+    courses: { coches: {}, manuels: [] },
+    options: defaultOptions(),
+    googleSync: { lastSyncAt: 0, lastRange: '' },
+    flags: { presetOffered: false },
+  };
+  if (!raw || typeof raw !== 'object') return out;
+  CATEGORY_ORDER.forEach((cat) => {
+    out[cat] = (Array.isArray(raw[cat]) ? raw[cat] : []).map(normalizeItem).filter(Boolean);
+  });
+  out.meals = normalizeMeals(raw.meals);
+  out.courses = normalizeCourses(raw.courses);
+  out.options = normalizeOptions(raw.options);
+  if (raw.googleSync && typeof raw.googleSync === 'object') {
+    const t = Number(raw.googleSync.lastSyncAt);
+    out.googleSync = {
+      lastSyncAt: Number.isFinite(t) ? t : 0,
+      lastRange: String(raw.googleSync.lastRange || ''),
+    };
+  }
+  if (raw.flags && typeof raw.flags === 'object') {
+    out.flags = { presetOffered: !!raw.flags.presetOffered };
+  }
+  return out;
+}
+
+/* ---------- Migration V1 -> V2 ---------- */
+
+function looksLikeVegetable(nom) {
+  const n = normalizeText(nom);
+  return LEGUME_KEYWORDS.some((word) => n.indexOf(word) !== -1);
+}
+
+/*
+  Convertit les données V1 (cats plats + accompagnements, planning imbriqué)
+  vers le modèle V2, sans changer les identifiants :
+    - accompagnements  -> feculents (par défaut) ou legumes (si le nom évoque un légume)
+    - planning[date][creneau] -> meals["date_creneau"], avec la bonne référence
+    - courses (cochés + articles manuels) recopiés tels quels
+*/
+function migrateV1toV2(v1) {
+  const out = normalizeState(null);
+  const now = Date.now();
+
+  out.plats = (Array.isArray(v1.plats) ? v1.plats : []).map(normalizeItem).filter(Boolean);
+
+  const feculents = [];
+  const legumes = [];
+  const legumeIds = [];
+  (Array.isArray(v1.accompagnements) ? v1.accompagnements : []).map(normalizeItem).filter(Boolean).forEach((item) => {
+    if (looksLikeVegetable(item.nom)) {
+      legumes.push(item);
+      legumeIds.push(item.id);
+    } else {
+      feculents.push(item);
+    }
+  });
+  out.feculents = feculents;
+  out.legumes = legumes;
+
+  const planning = (v1.planning && typeof v1.planning === 'object') ? v1.planning : {};
+  let latestDate = '';
+  Object.keys(planning).forEach((date) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const day = planning[date];
+    if (!day || typeof day !== 'object') return;
+    SLOTS.forEach((slot) => {
+      const meal = day[slot.id];
+      if (!meal || typeof meal !== 'object') return;
+      const platId = String(meal.platId || '');
+      const accompId = String(meal.accompId || '');
+      if (!platId && !accompId) return;
+      const record = {
+        platId: platId,
+        feculentId: '',
+        legumeId: '',
+        personnes: clampPersons(meal.personnes),
+        updatedAt: now,
+      };
+      if (accompId) {
+        if (legumeIds.indexOf(accompId) !== -1) record.legumeId = accompId;
+        else record.feculentId = accompId;
+      }
+      out.meals[`${date}_${slot.id}`] = record;
+      if (date > latestDate) latestDate = date;
+    });
+  });
+
+  out.courses = normalizeCourses(v1.courses);
+
+  /* Date de début : lundi de la semaine du repas migré le plus récent,
+     pour que les repas déjà saisis soient visibles immédiatement. */
+  out.options = defaultOptions();
+  if (latestDate) out.options.startDate = dateKey(mondayOf(parseDateKey(latestDate)));
+
+  return out;
+}
+
+/* Ajoute des exemples uniquement dans les catégories restées vides (migration) */
+function ensureExamples(v2) {
+  CATEGORY_ORDER.forEach((cat) => {
+    if (!v2[cat].length) v2[cat] = seedItemsFor(cat);
+  });
+  return v2;
+}
+
+/* ---------- Chargement / sauvegarde ---------- */
+
+function loadState() {
+  try {
+    const raw2 = localStorage.getItem(STORAGE_KEY);
+    if (raw2) return normalizeState(JSON.parse(raw2));
+  } catch (err) {
+    console.warn('Sauvegarde V2 illisible.', err);
+  }
+  try {
+    const raw1 = localStorage.getItem(LEGACY_KEY);
+    if (raw1) {
+      const migrated = ensureExamples(migrateV1toV2(JSON.parse(raw1)));
+      migrationHappened = true;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+  } catch (err) {
+    console.warn('Sauvegarde V1 illisible.', err);
+  }
+  return normalizeState(seedState());
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    console.warn('Impossible de sauvegarder dans le navigateur.', err);
+  }
+}
+
+/* ---------- Accès aux données ---------- */
+
+function findItem(category, id) {
+  if (!id) return null;
+  return (state[category] || []).find((item) => item.id === id) || null;
+}
+
+function mealKey(dateStr, slotId) {
+  return `${dateStr}_${slotId}`;
+}
+
+function getMeal(dateStr, slotId) {
+  return state.meals[mealKey(dateStr, slotId)] || null;
+}
+
+/*
+  Enregistre un repas pour une date + un créneau.
+  Un seul enregistrement par clé : la nouvelle valeur remplace l'ancienne.
+  Si les 3 catégories sont vides, l'enregistrement est supprimé.
+*/
+function setMeal(dateStr, slotId, patch) {
+  const key = mealKey(dateStr, slotId);
+  const current = state.meals[key] || {
+    platId: '',
+    feculentId: '',
+    legumeId: '',
+    personnes: DEFAULT_PERSONS,
+    updatedAt: 0,
+  };
+  const next = Object.assign({}, current, patch, { updatedAt: Date.now() });
+  if (!next.platId && !next.feculentId && !next.legumeId) {
+    delete state.meals[key];
+  } else {
+    state.meals[key] = next;
+  }
+  saveState();
+}
+
+function removeItemFromMeals(category, id) {
+  const field = CATEGORIES[category].mealField;
+  Object.keys(state.meals).forEach((key) => {
+    const meal = state.meals[key];
+    if (meal[field] !== id) return;
+    meal[field] = '';
+    meal.updatedAt = Date.now();
+    if (!meal.platId && !meal.feculentId && !meal.legumeId) delete state.meals[key];
+  });
+}
+
+/* Déplace un élément d'une catégorie à une autre en conservant les repas liés */
+function moveItem(id, fromCat, toCat) {
+  if (!fromCat || !toCat || fromCat === toCat) return;
+  const item = findItem(fromCat, id);
+  if (!item) return;
+  state[fromCat] = state[fromCat].filter((it) => it.id !== id);
+  state[toCat].push(item);
+
+  const fromField = CATEGORIES[fromCat].mealField;
+  const toField = CATEGORIES[toCat].mealField;
+  Object.keys(state.meals).forEach((key) => {
+    const meal = state.meals[key];
+    if (meal[fromField] !== id) return;
+    meal[fromField] = '';
+    if (!meal[toField]) meal[toField] = id;
+    meal.updatedAt = Date.now();
+  });
+}
+
+/* ---------- Plage affichée (7 jours à partir de viewStart) ---------- */
+
+function viewDates() {
+  const days = [];
+  for (let i = 0; i < DAYS_IN_VIEW; i += 1) days.push(addDays(viewStart, i));
+  return days;
+}
+
+function isInView(dateStr) {
+  const first = dateKey(viewStart);
+  const last = dateKey(addDays(viewStart, DAYS_IN_VIEW - 1));
+  return dateStr >= first && dateStr <= last;
+}
+
+function viewRangeShort() {
+  return `${shortDate(viewStart)} → ${shortDate(addDays(viewStart, DAYS_IN_VIEW - 1))}`;
+}
+
+/* ---------- Interface : utilitaires ---------- */
+
+function fillDatalist(id, values) {
+  const dl = document.getElementById(id);
+  if (!dl) return;
+  dl.innerHTML = values.map((v) => `<option value="${esc(v)}"></option>`).join('');
+}
+
+function showToast(message) {
+  const toast = $('#toast');
+  if (!toast) return;
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 3000);
+}
+
+function showTab(name) {
+  $$('.tab').forEach((btn) => {
+    const active = btn.dataset.tab === name;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  $$('.tab-panel').forEach((panel) => {
+    panel.hidden = panel.id !== `tab-${name}`;
+  });
+  if (name === 'courses') renderCourses();
+  if (name === 'history') renderHistory();
+  if (name === 'options') renderOptions();
+  if (name === 'planning') renderPlanning();
+  window.scrollTo(0, 0);
+}
+
+function renderAll() {
+  renderCatalogue();
+  renderPlanning();
+  renderCourses();
+  renderHistory();
+  renderOptions();
+}
+
+/* ---------- Catalogue : affichage ---------- */
+
+function renderIngredientsDatalist() {
+  const names = new Map();
+  CATEGORY_ORDER.forEach((cat) => {
+    state[cat].forEach((item) => {
+      item.ingredients.forEach((ing) => {
+        if (ing.nom) names.set(normalizeText(ing.nom), ing.nom);
+      });
+    });
+  });
+  const list = Array.from(names.values()).sort((a, b) => a.localeCompare(b, 'fr'));
+  fillDatalist('ingredients-list', list);
+}
+
+function renderCatalogue() {
+  const cat = CATEGORIES[activeCategory];
+  const items = state[activeCategory];
+
+  $('#catalogue-title').textContent = `${cat.emoji} ${cat.title}`;
+  $('#btn-add-item').textContent = '＋ ' + cat.addLabel;
+  $('#count-plats').textContent = String(state.plats.length);
+  $('#count-feculents').textContent = String(state.feculents.length);
+  $('#count-legumes').textContent = String(state.legumes.length);
+  $$('#catalogue-switch .seg').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.cat === activeCategory);
+  });
+
+  renderIngredientsDatalist();
+
+  const list = $('#catalogue-list');
+  if (!items.length) {
+    list.innerHTML = `
+      <div class="empty">
+        <span class="empty-emoji" aria-hidden="true">${cat.emoji}</span>
+        <p><strong>Rien dans « ${esc(cat.title)} » pour le moment</strong></p>
+        <p class="hint">Utilise le bouton « ${esc(cat.addLabel)} » pour créer ton premier élément.</p>
+      </div>`;
+    return;
+  }
+
+  list.innerHTML = items.map((item) => {
+    const nbIng = item.ingredients.length;
+    const ingList = item.ingredients.map((ing) => `
+      <li>
+        <span>${esc(ing.nom)}</span>
+        <span class="qty">${esc(qtyLabel({ quantite: ing.quantite, unite: ing.unite }))}</span>
+        ${ing.rayon ? `<span class="aisle-tag">${esc(ing.rayon)}</span>` : ''}
+      </li>`).join('');
+    return `
+      <article class="card" data-id="${esc(item.id)}">
+        <div class="card-head">
+          <div>
+            <h3>${esc(item.nom)}</h3>
+            <p class="meta">👥 Pour ${item.personnes} personne${item.personnes > 1 ? 's' : ''} · ${nbIng} ingrédient${nbIng > 1 ? 's' : ''}</p>
+          </div>
+          <div class="card-actions">
+            <button class="btn small" type="button" data-action="edit" data-id="${esc(item.id)}">✏️ Modifier</button>
+            <button class="btn small danger" type="button" data-action="delete" data-id="${esc(item.id)}">🗑️ Supprimer</button>
+          </div>
+        </div>
+        ${nbIng ? `<ul class="ing-preview">${ingList}</ul>` : '<p class="hint">Aucun ingrédient renseigné.</p>'}
+      </article>`;
+  }).join('');
+}
+
+function onCatalogueClick(event) {
+  const btn = event.target.closest('button[data-action]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  if (btn.dataset.action === 'edit') {
+    openItemModal(id);
+  } else if (btn.dataset.action === 'delete') {
+    deleteItem(id);
+  }
+}
+
+function deleteItem(id) {
+  const item = findItem(activeCategory, id);
+  if (!item) return;
+  const cat = CATEGORIES[activeCategory];
+  if (!window.confirm(`Supprimer « ${item.nom} » du catalogue (${cat.title.toLowerCase()}) ?`)) return;
+  state[activeCategory] = state[activeCategory].filter((it) => it.id !== id);
+  removeItemFromMeals(activeCategory, id);
+  saveState();
+  renderAll();
+  showToast(`« ${item.nom} » supprimé`);
+}
+
+/* ---------- Catalogue : fiche (modale) ---------- */
+
+function openItemModal(id) {
+  editingItemId = id || null;
+  editingCategory = activeCategory;
+  const cat = CATEGORIES[editingCategory];
+  const item = editingItemId ? findItem(editingCategory, editingItemId) : null;
+
+  $('#modal-title').textContent = item ? cat.editTitle : cat.newTitle;
+  $('#item-category').value = editingCategory;
+  $('#item-name').placeholder = cat.namePlaceholder;
+  $('#item-name').value = item ? item.nom : '';
+  $('#item-persons').value = item ? item.personnes : DEFAULT_PERSONS;
+
+  const rows = $('#ing-rows');
+  rows.innerHTML = '';
+  const ingredients = item && item.ingredients.length ? item.ingredients : [{}];
+  ingredients.forEach((ing) => addIngredientRow(ing));
+
+  $('#modal').hidden = false;
+  document.body.classList.add('modal-open');
+  setTimeout(() => $('#item-name').focus(), 30);
+}
+
+function closeModal() {
+  $('#modal').hidden = true;
+  document.body.classList.remove('modal-open');
+  hideInlineMsg($('#ai-suggest-msg'));
+  editingItemId = null;
+  editingCategory = null;
+}
+
+function addIngredientRow(ing) {
+  const data = ing || {};
+  const hasQty = data.quantite !== undefined && data.quantite !== null && data.quantite !== '';
+  const row = document.createElement('div');
+  row.className = 'ing-row';
+  row.innerHTML = `
+    <input type="text" class="ing-name" placeholder="Ingrédient (ex. tomates)" list="ingredients-list" autocomplete="off" aria-label="Nom de l'ingrédient" value="${esc(data.nom || '')}">
+    <input type="number" class="ing-qty" placeholder="Qté" min="0" step="any" inputmode="decimal" aria-label="Quantité" value="${hasQty ? esc(String(data.quantite)) : ''}">
+    <input type="text" class="ing-unit" placeholder="Unité (g, ml, pièce…)" list="units-list" autocomplete="off" aria-label="Unité" value="${esc(data.unite || '')}">
+    <input type="text" class="ing-aisle" placeholder="Rayon (optionnel)" list="aisles-list" autocomplete="off" aria-label="Rayon du magasin" value="${esc(data.rayon || '')}">
+    <button type="button" class="btn small danger" data-remove-row aria-label="Supprimer cet ingrédient">✕</button>`;
+  $('#ing-rows').appendChild(row);
+  return row;
+}
+
+function handleItemSubmit(event) {
+  event.preventDefault();
+
+  const nom = $('#item-name').value.trim();
+  if (!nom) {
+    showToast('Donne un nom à cet élément');
+    $('#item-name').focus();
+    return;
+  }
+  const personnes = clampPersons($('#item-persons').value);
+  const targetCat = CATEGORIES[$('#item-category').value] ? $('#item-category').value : activeCategory;
+
+  const ingredients = $$('#ing-rows .ing-row').map((row) => {
+    const rawQty = row.querySelector('.ing-qty').value;
+    return {
+      nom: row.querySelector('.ing-name').value.trim(),
+      quantite: rawQty === '' ? 0 : Math.max(0, Number(rawQty) || 0),
+      unite: row.querySelector('.ing-unit').value.trim(),
+      rayon: row.querySelector('.ing-aisle').value.trim(),
+    };
+  }).filter((ing) => ing.nom);
+
+  if (editingItemId) {
+    const item = findItem(editingCategory, editingItemId);
+    if (item) {
+      item.nom = nom;
+      item.personnes = personnes;
+      item.ingredients = ingredients;
+    }
+    if (targetCat !== editingCategory) moveItem(editingItemId, editingCategory, targetCat);
+  } else {
+    state[targetCat].push({
+      id: uid(),
+      nom: nom,
+      personnes: personnes,
+      ingredients: ingredients,
+    });
+  }
+
+  activeCategory = targetCat;
+  saveState();
+  closeModal();
+  renderAll();
+  showToast('Enregistré ✅');
+}
+
+/* ---------- Planning : affichage ---------- */
+
+function optionsHTML(items, selectedId, placeholder) {
+  const opts = [`<option value="">${esc(placeholder)}</option>`];
+  items.forEach((item) => {
+    const selected = item.id === selectedId ? ' selected' : '';
+    opts.push(`<option value="${esc(item.id)}"${selected}>${esc(item.nom)}</option>`);
+  });
+  return opts.join('');
+}
+
+function mealHTML(dateStr, slot, meal) {
+  const key = mealKey(dateStr, slot.id);
+  const m = meal || {};
+  const personnes = m.personnes || personDrafts[key] || DEFAULT_PERSONS;
+  const slotLabel = slot.label.toLowerCase();
+
+  const selects = CATEGORY_ORDER.map((cat) => {
+    const c = CATEGORIES[cat];
+    const cls = 'select' + (cat === 'plats' ? ' sel-plat' : '');
+    const options = optionsHTML(state[cat], m[c.mealField] || '', c.optionLabel);
+    return `<select class="${cls}" data-field="${c.mealField}" aria-label="${esc(c.title)} (${esc(slotLabel)})">${options}</select>`;
+  }).join('');
+
+  return `
+    <div class="meal" data-slot="${slot.id}">
+      <div class="meal-tag ${slot.id}">${slot.label}<span class="meal-time">${esc(timeLabel(state.options[slot.id].start))}</span></div>
+      <div class="meal-fields">
+        ${selects}
+        <div class="stepper" title="Nombre de personnes">
+          <button type="button" class="step" data-step="-1" aria-label="Une personne de moins">−</button>
+          <input type="number" class="step-input" data-field="personnes" min="1" max="50" step="1" inputmode="numeric" aria-label="Nombre de personnes" value="${personnes}">
+          <button type="button" class="step" data-step="1" aria-label="Une personne de plus">+</button>
+          <span class="step-unit">pers.</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function countMeals(filterFn) {
+  let count = 0;
+  Object.keys(state.meals).forEach((key) => {
+    const m = /^(\d{4}-\d{2}-\d{2})_(midi|soir)$/.exec(key);
+    if (!m) return;
+    if (filterFn && !filterFn(m[1])) return;
+    const meal = state.meals[key];
+    if (meal && (meal.platId || meal.feculentId || meal.legumeId)) count += 1;
+  });
+  return count;
+}
+
+function renderPlanning() {
+  const startOption = parseDateKey(state.options.startDate);
+  $('#week-label').textContent = capitalize(`Repas ${rangeLabel(viewStart)}`);
+  const inView = countMeals(isInView);
+  $('#week-sublabel').textContent = inView
+    ? `${inView} repas enregistré${inView > 1 ? 's' : ''} sur ces 7 jours`
+    : 'Aucun repas enregistré sur ces 7 jours';
+
+  const btnStart = $('#btn-start-date');
+  btnStart.textContent = `↺ Retour au ${shortDate(startOption)}`;
+  btnStart.disabled = dateKey(viewStart) === state.options.startDate;
+
+  const todayStr = dateKey(new Date());
+  $('#planning-list').innerHTML = viewDates().map((day) => {
+    const key = dateKey(day);
+    return `
+      <section class="day${key === todayStr ? ' is-today' : ''}" data-date="${key}">
+        <header class="day-head">
+          <strong>${esc(dayLabel(day))}</strong>
+          ${key === todayStr ? '<span class="pill">Aujourd\u2019hui</span>' : ''}
+        </header>
+        <div class="meals">
+          ${SLOTS.map((slot) => mealHTML(key, slot, getMeal(key, slot.id))).join('')}
+        </div>
+      </section>`;
+  }).join('');
+
+  const range = `du ${shortDate(viewStart)} au ${shortDate(addDays(viewStart, DAYS_IN_VIEW - 1))}`;
+  const midi = state.options.midi;
+  const soir = state.options.soir;
+  const hours = `Midi ${timeLabel(midi.start)} (${midi.duration} min) · Soir ${timeLabel(soir.start)} (${soir.duration} min)`;
+  $('#ics-info').textContent = inView
+    ? `${inView} repas à exporter (${range}) · ${hours}.`
+    : `Aucun repas sur ces 7 jours (${range}) · ${hours}.`;
+  $('#btn-ics').disabled = inView === 0;
+
+  renderGoogleStatus();
+}
+
+function updatePersons(dateStr, slotId, value) {
+  if (getMeal(dateStr, slotId)) {
+    setMeal(dateStr, slotId, { personnes: value });
+    renderCourses();
+  } else {
+    personDrafts[mealKey(dateStr, slotId)] = value;
+  }
+}
+
+function onPlanningChange(event) {
+  const el = event.target;
+  const dayEl = el.closest('.day');
+  const mealEl = el.closest('.meal');
+  if (!dayEl || !mealEl) return;
+  const dateStr = dayEl.dataset.date;
+  const slotId = mealEl.dataset.slot;
+
+  if (el.matches('select[data-field]')) {
+    const field = el.dataset.field;
+    const category = CATEGORY_ORDER.find((cat) => CATEGORIES[cat].mealField === field) || 'plats';
+    const existed = !!getMeal(dateStr, slotId);
+    const patch = {};
+    patch[field] = el.value;
+    if (!existed) {
+      const key = mealKey(dateStr, slotId);
+      const item = el.value ? findItem(category, el.value) : null;
+      patch.personnes = personDrafts[key] || (item ? item.personnes : DEFAULT_PERSONS);
+      delete personDrafts[key];
+    }
+    setMeal(dateStr, slotId, patch);
+    renderPlanning();
+    renderCourses();
+    renderHistory();
+  } else if (el.matches('input[data-field="personnes"]')) {
+    const value = clampPersons(el.value);
+    el.value = value;
+    updatePersons(dateStr, slotId, value);
+  }
+}
+
+function onPlanningClick(event) {
+  const btn = event.target.closest('button[data-step]');
+  if (!btn) return;
+  const mealEl = btn.closest('.meal');
+  const dayEl = btn.closest('.day');
+  if (!mealEl || !dayEl) return;
+  const input = mealEl.querySelector('.step-input');
+  const current = Number(input.value) || DEFAULT_PERSONS;
+  const next = clampPersons(current + Number(btn.dataset.step));
+  input.value = next;
+  updatePersons(dayEl.dataset.date, mealEl.dataset.slot, next);
+}
+
+/* ---------- Historique des repas sauvegardés ---------- */
+
+function historyEntries() {
+  const out = [];
+  Object.keys(state.meals).forEach((key) => {
+    const m = /^(\d{4}-\d{2}-\d{2})_(midi|soir)$/.exec(key);
+    if (!m) return;
+    const meal = state.meals[key];
+    if (!meal) return;
+    const parts = [];
+    CATEGORY_ORDER.forEach((cat) => {
+      const item = findItem(cat, meal[CATEGORIES[cat].mealField]);
+      if (item) parts.push(item.nom);
+    });
+    if (!parts.length) return;
+    out.push({ key: key, date: m[1], slot: m[2], meal: meal, parts: parts, title: parts.join(' + ') });
+  });
+  out.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return a.slot === b.slot ? 0 : (a.slot === 'midi' ? -1 : 1);
+  });
+  return out;
+}
+
+function renderHistory() {
+  const entries = historyEntries();
+  $('#history-count').textContent = entries.length
+    ? `${entries.length} repas enregistré${entries.length > 1 ? 's' : ''}`
+    : '';
+
+  const list = $('#history-list');
+  if (!entries.length) {
+    list.innerHTML = `
+      <div class="empty">
+        <span class="empty-emoji" aria-hidden="true">🕘</span>
+        <p><strong>Aucun repas enregistré pour le moment</strong></p>
+        <p class="hint">Choisis un plat, un féculent ou un légume dans l\u2019onglet « Planning » : le repas est enregistré automatiquement pour sa date.</p>
+      </div>`;
+    return;
+  }
+
+  let html = '';
+  let currentDate = '';
+  entries.forEach((entry) => {
+    if (entry.date !== currentDate) {
+      if (currentDate) html += '</div></section>';
+      currentDate = entry.date;
+      html += `<section class="hgroup">
+        <h3 class="hgroup-title">${esc(dayLabel(parseDateKey(entry.date)))}</h3>
+        <div class="hgroup-items">`;
+    }
+    const slot = SLOTS.find((s) => s.id === entry.slot) || SLOTS[0];
+    html += `
+      <article class="hcard" data-key="${esc(entry.key)}">
+        <div class="hcard-main">
+          <span class="meal-tag ${entry.slot}">${slot.label}</span>
+          <strong class="hcard-title">${esc(entry.title)}</strong>
+          <p class="meta">👥 ${entry.meal.personnes} personne${entry.meal.personnes > 1 ? 's' : ''} · enregistré le ${esc(stampLabel(entry.meal.updatedAt))}</p>
+        </div>
+        <div class="hcard-actions">
+          <button class="btn small danger" type="button" data-action="delete" data-key="${esc(entry.key)}">🗑 Supprimer</button>
+        </div>
+      </article>`;
+  });
+  if (currentDate) html += '</div></section>';
+  list.innerHTML = html;
+}
+
+function onHistoryClick(event) {
+  const btn = event.target.closest('button[data-action="delete"]');
+  if (!btn) return;
+  const key = btn.dataset.key;
+  const meal = state.meals[key];
+  if (!meal) return;
+  if (!window.confirm('Supprimer ce repas enregistré ?')) return;
+  delete state.meals[key];
+  saveState();
+  renderHistory();
+  renderPlanning();
+  renderCourses();
+  showToast('Repas supprimé de l\u2019historique');
+}
+
+/* ---------- Liste de courses : calcul ---------- */
+
+/*
+  Parcourt les 7 jours affichés, applique le ratio (personnes du repas /
+  personnes de base de la recette) aux 3 parties (plat, féculent, légume)
+  puis additionne les ingrédients identiques (même nom + même unité).
+*/
+function computeShoppingList() {
+  const map = new Map();
+
+  viewDates().forEach((day) => {
+    const dateStr = dateKey(day);
+    SLOTS.forEach((slot) => {
+      const meal = getMeal(dateStr, slot.id);
+      if (!meal) return;
+      const persons = clampPersons(meal.personnes);
+      CATEGORY_ORDER.forEach((cat) => {
+        const id = meal[CATEGORIES[cat].mealField];
+        if (!id) return;
+        const item = findItem(cat, id);
+        if (!item) return;
+        const ratio = persons / clampPersons(item.personnes);
+        item.ingredients.forEach((ing) => {
+          const key = `${normalizeText(ing.nom)}|${normalizeText(ing.unite)}`;
+          let entry = map.get(key);
+          if (!entry) {
+            entry = { key: key, nom: ing.nom, unite: ing.unite, quantite: 0, rayons: [] };
+            map.set(key, entry);
+          }
+          entry.quantite += (Number(ing.quantite) || 0) * ratio;
+          if (ing.rayon && entry.rayons.indexOf(ing.rayon) === -1) entry.rayons.push(ing.rayon);
+        });
+      });
+    });
+  });
+
+  return Array.from(map.values()).map((entry) => ({
+    key: entry.key,
+    nom: entry.nom,
+    unite: entry.unite,
+    quantite: roundQty(entry.quantite),
+    rayon: entry.rayons[0] || '',
+    rayons: entry.rayons,
+  }));
+}
+
+/* Articles calculés + articles ajoutés à la main */
+function currentCourseEntries() {
+  const computed = computeShoppingList();
+  const manual = state.courses.manuels.map((m) => ({
+    key: 'm:' + m.id,
+    nom: m.nom,
+    unite: m.unite,
+    quantite: roundQty(Number(m.quantite) || 0),
+    rayon: m.rayon || '',
+    manuel: true,
+    manuelId: m.id,
+  }));
+  return computed.concat(manual);
+}
+
+function aisleRank(aisle) {
+  if (aisle === 'Autres') return 1000;
+  const index = AISLES.indexOf(aisle);
+  return index === -1 ? 500 : index;
+}
+
+function groupByAisle(entries) {
+  const groups = new Map();
+  entries.forEach((entry) => {
+    const aisle = entry.rayon || 'Autres';
+    if (!groups.has(aisle)) groups.set(aisle, []);
+    groups.get(aisle).push(entry);
+  });
+  return Array.from(groups.entries())
+    .sort((a, b) => aisleRank(a[0]) - aisleRank(b[0]) || a[0].localeCompare(b[0], 'fr'))
+    .map((pair) => ({
+      aisle: pair[0],
+      items: pair[1].slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr')),
+    }));
+}
+
+/* ---------- Liste de courses : affichage ---------- */
+
+function renderCourses() {
+  const entries = currentCourseEntries();
+  const total = entries.length;
+  const done = entries.filter((e) => state.courses.coches[e.key]).length;
+  const remaining = total - done;
+
+  $('#courses-count').textContent = `${total} article${total > 1 ? 's' : ''}`;
+  $('#courses-progress').textContent = total ? `${done}/${total} acheté${done > 1 ? 's' : ''}` : '';
+  $('#courses-bar-fill').style.width = total ? `${Math.round((done / total) * 100)}%` : '0%';
+  $('#courses-scope').innerHTML = `Liste calculée pour les 7 jours du <strong>${esc(viewRangeShort())}</strong> (plats + féculents + légumes).`;
+
+  const badge = $('#badge-courses');
+  badge.hidden = remaining === 0;
+  badge.textContent = String(remaining);
+
+  const list = $('#courses-list');
+  if (!total) {
+    list.innerHTML = `
+      <div class="empty">
+        <span class="empty-emoji" aria-hidden="true">🛒</span>
+        <p><strong>Ta liste de courses est vide</strong></p>
+        <p class="hint">Planifie des repas dans l\u2019onglet « Planning » : les ingrédients s\u2019ajouteront ici automatiquement.</p>
+      </div>`;
+    return;
+  }
+
+  list.innerHTML = groupByAisle(entries).map((group) => `
+    <section class="aisle">
+      <h3 class="aisle-title">
+        <span>${esc(group.aisle)}</span>
+        <span>${group.items.length} article${group.items.length > 1 ? 's' : ''}</span>
+      </h3>
+      <ul class="items">
+        ${group.items.map((it) => {
+          const checked = !!state.courses.coches[it.key];
+          return `
+            <li class="item${checked ? ' checked' : ''}${it.manuel ? ' is-manual' : ''}">
+              <label class="item-label">
+                <input type="checkbox" class="item-check" data-key="${esc(it.key)}"${checked ? ' checked' : ''}>
+                <span class="item-name">${esc(it.nom)}</span>
+                <span class="item-qty">${esc(qtyLabel(it))}</span>
+              </label>
+              ${it.manuel ? `<button class="btn small danger" type="button" data-action="delete-manual" data-id="${esc(it.manuelId)}" aria-label="Supprimer ${esc(it.nom)}">✕</button>` : ''}
+            </li>`;
+        }).join('')}
+      </ul>
+    </section>`).join('');
+}
+
+/* ---------- Liste de courses : actions ---------- */
+
+function onCoursesChange(event) {
+  const cb = event.target.closest('.item-check');
+  if (!cb) return;
+  const key = cb.dataset.key;
+  if (cb.checked) {
+    state.courses.coches[key] = true;
+  } else {
+    delete state.courses.coches[key];
+  }
+  saveState();
+  renderCourses();
+}
+
+function onCoursesClick(event) {
+  const btn = event.target.closest('button[data-action="delete-manual"]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  state.courses.manuels = state.courses.manuels.filter((m) => m.id !== id);
+  delete state.courses.coches['m:' + id];
+  saveState();
+  renderCourses();
+}
+
+function handleManualSubmit(event) {
+  event.preventDefault();
+  const nameInput = $('#manual-name');
+  const nom = nameInput.value.trim();
+  if (!nom) {
+    nameInput.focus();
+    return;
+  }
+  const qtyRaw = $('#manual-qty').value;
+  state.courses.manuels.push({
+    id: uid(),
+    nom: nom,
+    quantite: qtyRaw === '' ? 0 : Math.max(0, Number(qtyRaw) || 0),
+    unite: $('#manual-unit').value.trim(),
+    rayon: $('#manual-aisle').value.trim(),
+  });
+  saveState();
+  nameInput.value = '';
+  $('#manual-qty').value = '1';
+  $('#manual-aisle').value = '';
+  renderCourses();
+  nameInput.focus();
+  showToast('Article ajouté à la liste ✅');
+}
+
+function setAllChecked(flag) {
+  currentCourseEntries().forEach((entry) => {
+    if (flag) {
+      state.courses.coches[entry.key] = true;
+    } else {
+      delete state.courses.coches[entry.key];
+    }
+  });
+  saveState();
+  renderCourses();
+}
+
+function listAsText() {
+  const groups = groupByAisle(currentCourseEntries());
+  const lines = [`🛒 Liste de courses — ${viewRangeShort()}`];
+  groups.forEach((group) => {
+    lines.push('', group.aisle.toUpperCase());
+    group.items.forEach((it) => {
+      const box = state.courses.coches[it.key] ? '[x]' : '[ ]';
+      lines.push(`  ${box} ${it.nom} — ${qtyLabel(it)}`);
+    });
+  });
+  return lines.join('\n');
+}
+
+function fallbackCopy(text) {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+  area.remove();
+  showToast(ok ? 'Liste copiée ✅' : 'Copie impossible sur ce navigateur');
+}
+
+function copyList() {
+  if (!currentCourseEntries().length) {
+    showToast('La liste est vide');
+    return;
+  }
+  const text = listAsText();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => showToast('Liste copiée dans le presse-papiers ✅'))
+      .catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
+}
+
+/* ---------- Options ---------- */
+
+function renderOptions() {
+  const opt = state.options;
+  const startInput = $('#opt-start');
+  if (document.activeElement !== startInput) startInput.value = opt.startDate;
+
+  const midiStart = $('#opt-midi-start');
+  if (document.activeElement !== midiStart) midiStart.value = opt.midi.start;
+  const soirStart = $('#opt-soir-start');
+  if (document.activeElement !== soirStart) soirStart.value = opt.soir.start;
+
+  const midiDur = $('#opt-midi-duration');
+  if (document.activeElement !== midiDur) midiDur.value = opt.midi.duration;
+  const soirDur = $('#opt-soir-duration');
+  if (document.activeElement !== soirDur) soirDur.value = opt.soir.duration;
+
+  const nextMonday = parseDateKey(defaultStartDate());
+  $('#btn-next-monday').textContent = `↺ Réinitialiser au lundi prochain (${shortDate(nextMonday)})`;
+
+  $('#opt-preview').textContent =
+    `Aperçu : Midi ${timeLabel(opt.midi.start)} → ${endTimeLabel(opt.midi.start, opt.midi.duration)} · ` +
+    `Soir ${timeLabel(opt.soir.start)} → ${endTimeLabel(opt.soir.start, opt.soir.duration)}`;
+
+  const clientInput = $('#opt-gcal-clientid');
+  if (clientInput && document.activeElement !== clientInput) clientInput.value = opt.google.clientId || '';
+  const calendarInput = $('#opt-gcal-calendar');
+  if (calendarInput && document.activeElement !== calendarInput) calendarInput.value = opt.google.calendarId || 'primary';
+
+  const providerSelect = $('#opt-ai-provider');
+  if (providerSelect && document.activeElement !== providerSelect) providerSelect.value = aiProvider();
+  const keyInput = $('#opt-ai-key');
+  if (keyInput && document.activeElement !== keyInput) keyInput.value = opt.ai.openRouterKey || '';
+  const modelInput = $('#opt-ai-model');
+  if (modelInput && document.activeElement !== modelInput) modelInput.value = opt.ai.openRouterModel || DEFAULT_AI_MODEL;
+  const geminiKeyInput = $('#opt-ai-gemini-key');
+  if (geminiKeyInput && document.activeElement !== geminiKeyInput) geminiKeyInput.value = opt.ai.geminiKey || '';
+  const geminiModelInput = $('#opt-ai-gemini-model');
+  if (geminiModelInput && document.activeElement !== geminiModelInput) geminiModelInput.value = opt.ai.geminiModel || DEFAULT_GEMINI_MODEL;
+  renderAiProviderBlocks();
+
+  renderGoogleStatus();
+}
+
+function applyOptionChange(input) {
+  const id = input.id;
+  const opt = state.options;
+
+  if (id === 'opt-gcal-clientid') {
+    opt.google.clientId = input.value.trim();
+    saveState();
+    input.value = opt.google.clientId;
+    renderGoogleStatus();
+    return;
+  }
+  if (id === 'opt-gcal-calendar') {
+    opt.google.calendarId = input.value.trim() || 'primary';
+    saveState();
+    input.value = opt.google.calendarId;
+    renderGoogleStatus();
+    showToast(opt.google.calendarId === 'primary' ? 'Calendrier cible : agenda principal' : 'Calendrier cible enregistré');
+    return;
+  }
+  if (id === 'opt-ai-provider') {
+    opt.ai.provider = input.value === 'gemini' ? 'gemini' : 'openrouter';
+    saveState();
+    renderAiProviderBlocks();
+    setInlineMsg($('#ai-msg'), 'info', `Fournisseur actif : ${aiProviderLabel()}${aiKey() ? '.' : ' — pense à renseigner sa clé API ci-dessous.'}`);
+    return;
+  }
+  if (id === 'opt-ai-key') {
+    opt.ai.openRouterKey = input.value.trim();
+    saveState();
+    setInlineMsg($('#ai-msg'), opt.ai.openRouterKey ? 'ok' : 'info', opt.ai.openRouterKey
+      ? 'Clé API OpenRouter enregistrée dans ce navigateur.'
+      : 'Clé API OpenRouter effacée.');
+    return;
+  }
+  if (id === 'opt-ai-model') {
+    opt.ai.openRouterModel = input.value.trim() || DEFAULT_AI_MODEL;
+    saveState();
+    input.value = opt.ai.openRouterModel;
+    return;
+  }
+  if (id === 'opt-ai-gemini-key') {
+    opt.ai.geminiKey = input.value.trim();
+    saveState();
+    setInlineMsg($('#ai-msg'), opt.ai.geminiKey ? 'ok' : 'info', opt.ai.geminiKey
+      ? 'Clé API Gemini enregistrée dans ce navigateur.'
+      : 'Clé API Gemini effacée.');
+    return;
+  }
+  if (id === 'opt-ai-gemini-model') {
+    opt.ai.geminiModel = input.value.trim() || DEFAULT_GEMINI_MODEL;
+    saveState();
+    input.value = opt.ai.geminiModel;
+    return;
+  }
+
+  if (id === 'opt-start') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.value)) return;
+    opt.startDate = input.value;
+    viewStart = parseDateKey(input.value);
+    saveState();
+    renderPlanning();
+    renderOptions();
+    showToast(`Date de début : ${shortDate(parseDateKey(opt.startDate))}`);
+    return;
+  }
+
+  if (id === 'opt-midi-start' || id === 'opt-soir-start') {
+    if (!parseTime(input.value)) return;
+    opt[id === 'opt-midi-start' ? 'midi' : 'soir'].start = input.value;
+  } else if (id === 'opt-midi-duration' || id === 'opt-soir-duration') {
+    const slot = id === 'opt-midi-duration' ? 'midi' : 'soir';
+    opt[slot].duration = clampDuration(input.value, opt[slot].duration);
+    input.value = opt[slot].duration;
+  } else {
+    return;
+  }
+
+  saveState();
+  renderOptions();
+  renderPlanning();
+}
+
+function resetStartToNextMonday() {
+  state.options.startDate = defaultStartDate();
+  viewStart = parseDateKey(state.options.startDate);
+  saveState();
+  renderOptions();
+  renderPlanning();
+  renderCourses();
+  showToast(`Date de début : ${shortDate(viewStart)} (lundi prochain)`);
+}
+
+/* ---------- Export Google Calendar (.ics) ---------- */
+
+function escapeICS(text) {
+  return String(text == null ? '' : text)
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r\n|\r|\n/g, '\\n');
+}
+
+function byteLength(str) {
+  let bytes = 0;
+  for (const ch of String(str)) {
+    const code = ch.codePointAt(0);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code < 0x10000) bytes += 3;
+    else bytes += 4;
+  }
+  return bytes;
+}
+
+/* Les lignes iCalendar ne doivent pas dépasser 75 octets : on les replie avec un espace. */
+function foldLine(line) {
+  const parts = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const ch of String(line)) {
+    const size = byteLength(ch);
+    const limit = parts.length === 0 ? 75 : 74;
+    if (current && currentBytes + size > limit) {
+      parts.push(current);
+      current = '';
+      currentBytes = 0;
+    }
+    current += ch;
+    currentBytes += size;
+  }
+  parts.push(current);
+  return parts.join('\r\n ');
+}
+
+function foldICS(content) {
+  return content.split('\r\n').map(foldLine).join('\r\n');
+}
+
+function icsDateTime(date) {
+  return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}T${pad2(date.getHours())}${pad2(date.getMinutes())}00`;
+}
+
+function icsStamp() {
+  const d = new Date();
+  return `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}Z`;
+}
+
+/* Description d'un repas (commune à l'export .ics et à l'envoi Google Calendar) */
+function buildMealDescription(items, persons) {
+  const lines = [`Repas pour ${persons} personne${persons > 1 ? 's' : ''}`];
+  items.forEach((item) => {
+    if (!item.ingredients.length) return;
+    const ratio = persons / clampPersons(item.personnes);
+    lines.push('', `${item.nom} :`);
+    item.ingredients.forEach((ing) => {
+      const qty = roundQty((Number(ing.quantite) || 0) * ratio);
+      const unit = pluralUnit(ing.unite, qty);
+      lines.push(`- ${ing.nom} : ${fmtQty(qty)}${unit ? ' ' + unit : ''}`);
+    });
+  });
+  return lines.join('\n');
+}
+
+/*
+  Source unique des repas à envoyer (export .ics ET envoi Google Calendar) :
+    - les 7 jours affichés
+    - heure de début + durée des Options
+    - titre = « Plat + Féculent + Légume » (les catégories vides sont ignorées)
+*/
+function buildMealEvents() {
+  const events = [];
+
+  viewDates().forEach((day) => {
+    const dateStr = dateKey(day);
+
+    SLOTS.forEach((slot) => {
+      const meal = getMeal(dateStr, slot.id);
+      if (!meal) return;
+
+      const items = CATEGORY_ORDER
+        .map((cat) => findItem(cat, meal[CATEGORIES[cat].mealField]))
+        .filter(Boolean);
+      if (!items.length) return;
+
+      const persons = clampPersons(meal.personnes);
+      const opt = state.options[slot.id];
+      const t = parseTime(opt.start) || { h: 12, m: 30 };
+      const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), t.h, t.m, 0);
+      const end = new Date(start.getTime() + clampDuration(opt.duration, 60) * 60000);
+
+      events.push({
+        key: mealKey(dateStr, slot.id),
+        dateStr: dateStr,
+        slotId: slot.id,
+        title: items.map((item) => item.nom).join(' + '),
+        description: buildMealDescription(items, persons),
+        start: start,
+        end: end,
+      });
+    });
+  });
+
+  return events;
+}
+
+function buildICSFile() {
+  const stamp = icsStamp();
+  const events = buildMealEvents().map((ev) => [
+    'BEGIN:VEVENT',
+    `UID:${ev.dateStr}_${ev.slotId}@gestion-des-menus`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART:${icsDateTime(ev.start)}`,
+    `DTEND:${icsDateTime(ev.end)}`,
+    `SUMMARY:${escapeICS(ev.title)}`,
+    `DESCRIPTION:${escapeICS(ev.description)}`,
+    'TRANSP:TRANSPARENT',
+    'END:VEVENT',
+  ].join('\r\n'));
+
+  if (!events.length) return '';
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Gestion des menus//V2 FR',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:Repas de la semaine',
+  ].concat(events, ['END:VCALENDAR']);
+
+  return foldICS(lines.join('\r\n')) + '\r\n';
+}
+
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function exportICS() {
+  const content = buildICSFile();
+  if (!content) {
+    showToast('Aucun repas à exporter sur ces 7 jours');
+    return;
+  }
+  downloadFile(`repas-${dateKey(viewStart)}.ics`, content, 'text/calendar;charset=utf-8');
+  showToast('Fichier .ics téléchargé ✅');
+}
+
+/* ---------- Réinitialisation ---------- */
+
+function resetAll() {
+  const ok = window.confirm(
+    'Réinitialiser toutes les données (catalogue, repas enregistrés, liste de courses, dates et horaires) et revenir aux exemples ?\n\n' +
+    'Ton Google Client ID et ta clé OpenRouter sont conservés. La sauvegarde de secours de la V1 (gestionMenus.v1) n\u2019est pas supprimée.'
+  );
+  if (!ok) return;
+  const keepGoogle = Object.assign({}, state.options.google);
+  const keepAi = Object.assign({}, state.options.ai);
+  state = normalizeState(seedState());
+  state.options.google = keepGoogle;
+  state.options.ai = keepAi;
+  state.flags.presetOffered = true;
+  viewStart = parseDateKey(state.options.startDate);
+  activeCategory = 'plats';
+  personDrafts = {};
+  saveState();
+  renderAll();
+  showToast('Données réinitialisées');
+}
+
+/* ---------- Événements ---------- */
+
+function bindEvents() {
+  /* Onglets */
+  $$('.tab').forEach((btn) => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
+
+  /* Catalogue */
+  $$('#catalogue-switch .seg').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeCategory = btn.dataset.cat;
+      renderCatalogue();
+    });
+  });
+  $('#btn-add-item').addEventListener('click', () => openItemModal(null));
+  $('#catalogue-list').addEventListener('click', onCatalogueClick);
+
+  /* Modale */
+  $('#item-form').addEventListener('submit', handleItemSubmit);
+  $('#btn-add-ing').addEventListener('click', () => {
+    const row = addIngredientRow({});
+    const input = row.querySelector('.ing-name');
+    if (input) input.focus();
+  });
+  $('#ing-rows').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-remove-row]');
+    if (!btn) return;
+    const row = btn.closest('.ing-row');
+    if (row) row.remove();
+  });
+  $('#modal-close').addEventListener('click', closeModal);
+  $('#btn-cancel').addEventListener('click', closeModal);
+  $$('[data-close-modal]').forEach((el) => el.addEventListener('click', closeModal));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('#modal').hidden) closeModal();
+  });
+
+  /* Planning */
+  $('#btn-prev-week').addEventListener('click', () => {
+    viewStart = addDays(viewStart, -DAYS_IN_VIEW);
+    renderPlanning();
+    renderCourses();
+  });
+  $('#btn-next-week').addEventListener('click', () => {
+    viewStart = addDays(viewStart, DAYS_IN_VIEW);
+    renderPlanning();
+    renderCourses();
+  });
+  $('#btn-start-date').addEventListener('click', () => {
+    viewStart = parseDateKey(state.options.startDate);
+    renderPlanning();
+    renderCourses();
+  });
+  $('#planning-list').addEventListener('change', onPlanningChange);
+  $('#planning-list').addEventListener('click', onPlanningClick);
+  $('#btn-ics').addEventListener('click', exportICS);
+
+  /* Liste de courses */
+  $('#courses-list').addEventListener('change', onCoursesChange);
+  $('#courses-list').addEventListener('click', onCoursesClick);
+  $('#manual-form').addEventListener('submit', handleManualSubmit);
+  $('#btn-check-all').addEventListener('click', () => setAllChecked(true));
+  $('#btn-uncheck-all').addEventListener('click', () => setAllChecked(false));
+  $('#btn-copy').addEventListener('click', copyList);
+  $('#btn-print').addEventListener('click', () => window.print());
+  window.addEventListener('beforeprint', () => showTab('courses'));
+
+  /* Historique */
+  $('#history-list').addEventListener('click', onHistoryClick);
+
+  /* Options */
+  [
+    'opt-start', 'opt-midi-start', 'opt-midi-duration', 'opt-soir-start', 'opt-soir-duration',
+    'opt-gcal-clientid', 'opt-gcal-calendar', 'opt-ai-provider', 'opt-ai-key', 'opt-ai-model',
+    'opt-ai-gemini-key', 'opt-ai-gemini-model',
+  ].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('change', () => applyOptionChange(el));
+  });
+  $('#btn-next-monday').addEventListener('click', resetStartToNextMonday);
+
+  /* Google Calendar (connexion directe) */
+  $('#btn-gcal-connect').addEventListener('click', connectGoogle);
+  $('#btn-gcal-disconnect').addEventListener('click', disconnectGoogle);
+  $('#btn-gcal-send').addEventListener('click', syncToGoogleCalendar);
+
+  /* Sauvegarde / partage des données (export / import JSON) */
+  $('#btn-export-data').addEventListener('click', exportData);
+  $('#btn-import-data').addEventListener('click', () => {
+    const input = $('#import-file');
+    if (!input) return;
+    input.value = '';
+    input.click();
+  });
+  $('#import-file').addEventListener('change', (event) => {
+    const file = event.target.files && event.target.files[0];
+    handleImportFile(file);
+  });
+
+  /* OpenRouter (proposition d'ingrédients + catalogue usuel) */
+  $('#btn-suggest-ing').addEventListener('click', suggestIngredientsForModal);
+  $('#btn-preset').addEventListener('click', loadPresetFromButton);
+  $('#btn-ai-preset').addEventListener('click', preloadCatalogueViaAi);
+
+  /* Pied de page */
+  $('#btn-reset').addEventListener('click', resetAll);
+}
+
+/* ---------- Démarrage ---------- */
+
+function init() {
+  fillDatalist('units-list', UNITS);
+  fillDatalist('aisles-list', AISLES);
+  fillDatalist('gemini-models', GEMINI_MODEL_SUGGESTIONS);
+  state = loadState();
+  googleToken = loadGoogleToken();
+
+  viewStart = parseDateKey(state.options.startDate);
+  if (isNaN(viewStart.getTime())) viewStart = parseDateKey(defaultStartDate());
+
+  bindEvents();
+  saveState();
+  renderAll();
+  showTab('catalogue');
+
+  if (migrationHappened) {
+    showToast('Données de la V1 migrées ✅ — tes anciens accompagnements sont répartis entre « Féculents » et « Légumes » (modifiables pour les reclasser).');
+  }
+  offerPresetOnce();
+}
+
+document.addEventListener('DOMContentLoaded', init);
+
+/* =========================================================
+   V3 — Google Calendar (connexion directe) et OpenRouter
+   ========================================================= */
+
+/* ---------- Messages en ligne ---------- */
+
+function setInlineMsg(el, kind, text) {
+  if (!el) return;
+  el.hidden = false;
+  el.className = 'inline-msg' + (kind ? ' ' + kind : '');
+  el.textContent = text;
+}
+
+function hideInlineMsg(el) {
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = '';
+  el.className = 'inline-msg';
+}
+
+function dateTimeLabel(date) {
+  return `${pad2(date.getHours())}h${pad2(date.getMinutes())}`;
+}
+
+/* RFC 3339 sans décalage : l'heure locale est envoyée avec son fuseau IANA */
+function rfc3339Local(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+function localTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Paris';
+  } catch (err) {
+    return 'Europe/Paris';
+  }
+}
+
+/* ---------- Google : jeton d'accès (sessionStorage, jamais localStorage) ---------- */
+
+function loadGoogleToken() {
+  try {
+    const raw = sessionStorage.getItem(TOKEN_KEY);
+    if (!raw) return null;
+    const t = JSON.parse(raw);
+    if (!t || !t.accessToken) return null;
+    if (Number(t.expiresAt) < Date.now() + 30000) return null;
+    return { accessToken: String(t.accessToken), expiresAt: Number(t.expiresAt) };
+  } catch (err) {
+    return null;
+  }
+}
+
+function saveGoogleToken(token) {
+  googleToken = token;
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, JSON.stringify(token));
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch (err) {
+    /* sessionStorage indisponible : le jeton reste en mémoire */
+  }
+}
+
+function googleConnected() {
+  return !!(googleToken && googleToken.accessToken && googleToken.expiresAt > Date.now() + 30000);
+}
+
+function googleProtocolOk() {
+  return location.protocol === 'http:' || location.protocol === 'https:';
+}
+
+function googleConfigured() {
+  return !!(state && state.options && state.options.google && state.options.google.clientId);
+}
+
+/* Calendrier cible : « primary » (défaut) ou ID d'un calendrier partagé (ex. xxxx@group.calendar.google.com) */
+function googleCalendarId() {
+  const value = state && state.options && state.options.google ? state.options.google.calendarId : '';
+  return String(value || '').trim() || 'primary';
+}
+
+function googleCalendarPath() {
+  return '/calendars/' + encodeURIComponent(googleCalendarId()) + '/events';
+}
+
+/* ---------- Google : affichage du statut ---------- */
+
+function renderGoogleStatus() {
+  const statusEl = $('#gcal-status');
+  const textEl = $('#gcal-status-text');
+  const connectBtn = $('#btn-gcal-connect');
+  const disconnectBtn = $('#btn-gcal-disconnect');
+  const msgEl = $('#gcal-msg');
+  const sendBtn = $('#btn-gcal-send');
+  const infoEl = $('#gcal-send-info');
+  if (!statusEl || !textEl || !connectBtn || !disconnectBtn || !msgEl || !sendBtn || !infoEl) return;
+
+  const connected = googleConnected();
+  const protocolOk = googleProtocolOk();
+  const configured = googleConfigured();
+
+  statusEl.classList.toggle('connected', connected);
+  textEl.textContent = connected
+    ? `Connecté (session jusqu\u2019à ${dateTimeLabel(new Date(googleToken.expiresAt))})`
+    : 'Déconnecté';
+
+  connectBtn.hidden = connected;
+  disconnectBtn.hidden = !connected;
+  connectBtn.disabled = !protocolOk || !configured;
+
+  if (!protocolOk) {
+    setInlineMsg(msgEl, 'info', 'Connexion Google indisponible : la page est ouverte en « file:// ». Google exige une page servie en http://localhost ou https:// (voir GUIDE_GOOGLE_CALENDAR.md). L\u2019export .ics reste disponible.');
+  } else if (!configured) {
+    setInlineMsg(msgEl, 'info', 'Colle ton Google Client ID ci-dessus (guide : GUIDE_GOOGLE_CALENDAR.md), puis clique sur « Se connecter ».');
+  } else if (!connected) {
+    setInlineMsg(msgEl, 'info', 'Client ID enregistré. Clique sur « Se connecter à Google Calendar » pour autoriser l\u2019accès à ton agenda.');
+  } else {
+    const sync = state.googleSync && state.googleSync.lastSyncAt
+      ? ` Dernière synchronisation : ${stampLabel(state.googleSync.lastSyncAt)} (${state.googleSync.lastRange}).`
+      : '';
+    setInlineMsg(msgEl, 'ok', 'Connecté à Google Calendar.' + sync);
+  }
+
+  const count = buildMealEvents().length;
+  sendBtn.disabled = !connected || !protocolOk || count === 0;
+  if (!protocolOk) {
+    infoEl.textContent = 'Connexion Google impossible en file:// : utilise l\u2019export .ics ci-dessous.';
+  } else if (!connected) {
+    infoEl.textContent = 'Connecte-toi à Google Calendar dans l\u2019onglet Options pour activer l\u2019envoi direct.';
+  } else if (!count) {
+    infoEl.textContent = 'Aucun repas à envoyer sur ces 7 jours.';
+  } else {
+    const cal = googleCalendarId();
+    const calLabel = cal === 'primary' ? '' : ` · calendrier : ${cal}`;
+    infoEl.textContent = `${count} repas à envoyer (${viewRangeShort()})${calLabel} : un seul événement par créneau, les anciens événements de l\u2019appli sont mis à jour ou supprimés.`;
+  }
+}
+
+/* ---------- Google : messages d'erreur ---------- */
+
+function googleAuthError(code) {
+  const c = String(code || '').toLowerCase();
+  if (c.indexOf('popup') !== -1 || c.indexOf('closed') !== -1) {
+    return 'Autorisation annulée (fenêtre fermée). Réessaie quand tu veux.';
+  }
+  if (c.indexOf('access_denied') !== -1 || c.indexOf('denied') !== -1) {
+    return 'Autorisation refusée : ajoute ton compte comme « utilisateur de test » de l\u2019appli OAuth (voir le guide), puis réessaie.';
+  }
+  if (c.indexOf('origin') !== -1) {
+    return 'Origine non autorisée : ajoute l\u2019adresse de cette page (ex. http://localhost:8000) dans « Origines JavaScript autorisées » de ton Client ID.';
+  }
+  if (c.indexOf('idpiframe') !== -1 || c.indexOf('cookie') !== -1) {
+    return 'Google a refusé l\u2019initialisation (cookies tiers bloqués ?). Autorise les cookies pour accounts.google.com puis réessaie.';
+  }
+  if (c.indexOf('invalid_client') !== -1) {
+    return 'Client ID invalide : vérifie qu\u2019il se termine par « .apps.googleusercontent.com ».';
+  }
+  return `Erreur d\u2019autorisation Google (${code || 'inconnue'}).`;
+}
+
+/* ---------- Google : connexion / déconnexion ---------- */
+
+function connectGoogle() {
+  const msgEl = $('#gcal-msg');
+  const btn = $('#btn-gcal-connect');
+  const clientId = (state.options.google.clientId || '').trim();
+
+  if (!googleProtocolOk()) {
+    setInlineMsg(msgEl, 'error', 'La connexion Google exige une page servie en http://localhost ou https:// (pas file://). Utilise l\u2019export .ics, ou ouvre l\u2019appli via http://localhost:8000 (voir le guide).');
+    return;
+  }
+  if (!clientId) {
+    setInlineMsg(msgEl, 'error', 'Renseigne d\u2019abord ton Google Client ID ci-dessus (voir GUIDE_GOOGLE_CALENDAR.md).');
+    const input = $('#opt-gcal-clientid');
+    if (input) input.focus();
+    return;
+  }
+  if (!window.google || !google.accounts || !google.accounts.oauth2) {
+    setInlineMsg(msgEl, 'error', 'Impossible de charger Google Identity Services (vérifie ta connexion Internet puis recharge la page).');
+    return;
+  }
+
+  hideInlineMsg(msgEl);
+  const originalLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Connexion…';
+
+  const finish = () => {
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  };
+
+  try {
+    const tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: GCAL_SCOPE,
+      callback: (resp) => {
+        finish();
+        if (resp && resp.error) {
+          setInlineMsg(msgEl, 'error', googleAuthError(resp.error));
+          return;
+        }
+        if (!resp || !resp.access_token) {
+          setInlineMsg(msgEl, 'error', 'Réponse inattendue de Google. Réessaie.');
+          return;
+        }
+        const expiresIn = Number(resp.expires_in) || 3600;
+        saveGoogleToken({ accessToken: resp.access_token, expiresAt: Date.now() + expiresIn * 1000 });
+        renderGoogleStatus();
+        showToast('Connecté à Google Calendar ✅');
+      },
+      error_callback: (err) => {
+        finish();
+        setInlineMsg(msgEl, 'error', googleAuthError(err && (err.type || err.message)));
+      },
+    });
+    tokenClient.requestAccessToken({ prompt: 'consent' });
+  } catch (err) {
+    finish();
+    setInlineMsg(msgEl, 'error', 'Connexion impossible : ' + (err && err.message ? err.message : 'erreur inconnue') + '. Vérifie ton Client ID et l\u2019origine autorisée.');
+  }
+}
+
+function disconnectGoogle() {
+  const token = googleToken && googleToken.accessToken;
+  if (token && window.google && google.accounts && google.accounts.oauth2 && google.accounts.oauth2.revoke) {
+    try { google.accounts.oauth2.revoke(token, () => {}); } catch (err) { /* on ignore */ }
+  }
+  saveGoogleToken(null);
+  renderGoogleStatus();
+  hideInlineMsg($('#gcal-send-msg'));
+  showToast('Déconnecté de Google Calendar');
+}
+
+/* ---------- Google : appels API ---------- */
+
+async function googleApiFetch(path, options) {
+  const opts = options || {};
+  const headers = {};
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  if (googleToken && googleToken.accessToken) headers['Authorization'] = 'Bearer ' + googleToken.accessToken;
+  const res = await fetch(GCAL_API + path, {
+    method: opts.method || 'GET',
+    headers: headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 204) return { ok: true, status: 204, data: null };
+  let data = null;
+  try { data = await res.json(); } catch (err) { data = null; }
+  return { ok: res.ok, status: res.status, data: data };
+}
+
+function googleApiError(res, action) {
+  const status = res ? res.status : 0;
+  const apiMsg = res && res.data && res.data.error && res.data.error.message ? String(res.data.error.message) : '';
+  let msg;
+  if (status === 401) {
+    msg = 'Session Google expirée : reconnecte-toi dans l\u2019onglet Options.';
+  } else if (status === 403) {
+    msg = `Google refuse l\u2019accès (${action}) : vérifie que l\u2019API Google Calendar est activée dans ta console et que le quota n\u2019est pas atteint.` + (apiMsg ? ' Détail : ' + apiMsg : '');
+  } else if (status === 404 || status === 410) {
+    msg = 'Événement introuvable dans l\u2019agenda (déjà supprimé ?).';
+  } else if (status === 429) {
+    msg = 'Trop de requêtes vers Google : réessaie dans quelques instants.';
+  } else if (status >= 500) {
+    msg = `Google Calendar est momentanément indisponible (${status}).`;
+  } else {
+    msg = `Erreur Google Calendar (${status || 'réseau'})` + (apiMsg ? ' : ' + apiMsg : '.');
+  }
+  const err = new Error(msg);
+  err.status = status;
+  return err;
+}
+
+/* Événements créés par l'appli sur une période (marqueur app=gestion-menus) */
+async function googleListAppEvents(timeMin, timeMax) {
+  const base = new URLSearchParams({
+    timeMin: timeMin.toISOString(),
+    timeMax: timeMax.toISOString(),
+    privateExtendedProperty: 'app=' + GCAL_APP_TAG,
+    maxResults: '2500',
+    singleEvents: 'true',
+  });
+  const events = [];
+  let pageToken = '';
+  let guard = 0;
+  do {
+    const qs = base.toString() + (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : '');
+    const res = await googleApiFetch(googleCalendarPath() + '?' + qs, { method: 'GET' });
+    if (!res.ok) throw googleApiError(res, 'lecture de l\u2019agenda');
+    const data = res.data || {};
+    (data.items || []).forEach((ev) => events.push(ev));
+    pageToken = data.nextPageToken || '';
+    guard += 1;
+  } while (pageToken && guard < 10);
+  return events;
+}
+
+function googleEventBody(ev) {
+  const tz = localTimeZone();
+  return {
+    summary: ev.title,
+    description: ev.description,
+    start: { dateTime: rfc3339Local(ev.start), timeZone: tz },
+    end: { dateTime: rfc3339Local(ev.end), timeZone: tz },
+    extendedProperties: { private: { app: GCAL_APP_TAG, slot: ev.key } },
+  };
+}
+
+function describeGoogleEvent(ev) {
+  const start = ev && ev.start && ev.start.dateTime
+    ? String(ev.start.dateTime).slice(0, 16).replace('T', ' ')
+    : 'date inconnue';
+  const title = ev && ev.summary ? ev.summary : '(sans titre)';
+  return `${start} — ${title}`;
+}
+
+/* ---------- Google : synchronisation des 7 jours affichés ---------- */
+
+/*
+  Garantit un seul événement de l'appli par créneau « date_créneau » :
+    1. inventaire des événements de l'appli sur les 7 jours affichés (marqueur app=gestion-menus)
+    2. PATCH de l'événement existant / POST s'il n'y en a pas
+    3. suppression des doublons et des événements qui ne correspondent plus à un repas
+  Les événements sans marqueur (créés par l'utilisateur) ne sont jamais touchés.
+*/
+async function syncToGoogleCalendar() {
+  const sendBtn = $('#btn-gcal-send');
+  const msgEl = $('#gcal-send-msg');
+
+  if (!googleProtocolOk()) {
+    setInlineMsg(msgEl, 'error', 'La connexion Google exige une page servie en http://localhost ou https:// (pas file://). Utilise l\u2019export .ics.');
+    return;
+  }
+  if (!googleConnected()) {
+    setInlineMsg(msgEl, 'error', 'Tu n\u2019es pas connecté à Google Calendar : connecte-toi dans l\u2019onglet Options.');
+    return;
+  }
+
+  const events = buildMealEvents();
+  if (!events.length) {
+    setInlineMsg(msgEl, 'error', 'Aucun repas à envoyer sur ces 7 jours.');
+    return;
+  }
+
+  const originalLabel = sendBtn.textContent;
+  sendBtn.disabled = true;
+  sendBtn.textContent = '⏳ Synchronisation…';
+  setInlineMsg(msgEl, 'info', 'Inventaire de ton agenda Google…');
+
+  let created = 0;
+  let updated = 0;
+  let deleted = 0;
+  const failures = [];
+
+  try {
+    const existing = await googleListAppEvents(viewStart, addDays(viewStart, DAYS_IN_VIEW));
+
+    const bySlot = new Map();
+    existing.forEach((ev) => {
+      const slot = ev && ev.extendedProperties && ev.extendedProperties.private
+        ? ev.extendedProperties.private.slot
+        : '';
+      if (!slot) return;
+      if (!bySlot.has(slot)) bySlot.set(slot, []);
+      bySlot.get(slot).push(ev);
+    });
+
+    /* 1) Création / mise à jour */
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      setInlineMsg(msgEl, 'info', `Envoi ${i + 1}/${events.length} — ${shortDate(ev.start)} ${ev.slotId} : ${ev.title}`);
+      const list = bySlot.get(ev.key) || [];
+      const target = list[0];
+      try {
+        if (target && target.id) {
+          const res = await googleApiFetch(googleCalendarPath() + '/' + encodeURIComponent(target.id), { method: 'PATCH', body: googleEventBody(ev) });
+          if (res.ok) { updated += 1; continue; }
+          if (res.status !== 404 && res.status !== 410) throw googleApiError(res, 'mise à jour');
+        }
+        const res2 = await googleApiFetch(googleCalendarPath(), { method: 'POST', body: googleEventBody(ev) });
+        if (!res2.ok) throw googleApiError(res2, 'création');
+        created += 1;
+      } catch (err) {
+        if (err && err.status === 401) throw err;
+        failures.push(`${shortDate(ev.start)} ${ev.slotId} : ${(err && err.message) || 'erreur'}`);
+      }
+    }
+
+    /* 2) Nettoyage : doublons + événements de l'appli devenus sans repas */
+    const plannedKeys = {};
+    events.forEach((ev) => { plannedKeys[ev.key] = true; });
+    const duplicates = [];
+    const obsolete = [];
+    bySlot.forEach((list, slot) => {
+      if (!plannedKeys[slot]) {
+        list.forEach((ev) => obsolete.push(ev));
+      } else {
+        list.slice(1).forEach((ev) => duplicates.push(ev));
+      }
+    });
+
+    let toDelete = duplicates.slice();
+    if (obsolete.length) {
+      const lines = obsolete.slice(0, 8).map((ev) => '• ' + describeGoogleEvent(ev)).join('\n');
+      const more = obsolete.length > 8 ? `\n… et ${obsolete.length - 8} autre(s)` : '';
+      const ok = window.confirm(
+        `${obsolete.length} événement(s) créé(s) par l\u2019appli sur ces 7 jours ne correspondent plus à un repas planifié et vont être supprimés :\n\n${lines}${more}\n\nContinuer ?`
+      );
+      if (ok) toDelete = toDelete.concat(obsolete);
+    }
+
+    if (toDelete.length) {
+      setInlineMsg(msgEl, 'info', `Nettoyage : ${toDelete.length} ancien(s) événement(s)…`);
+      for (let i = 0; i < toDelete.length; i += 1) {
+        const ev = toDelete[i];
+        try {
+          const res = await googleApiFetch(googleCalendarPath() + '/' + encodeURIComponent(ev.id), { method: 'DELETE' });
+          if (res.ok || res.status === 404 || res.status === 410) deleted += 1;
+          else failures.push(`suppression ${describeGoogleEvent(ev)} : ${googleApiError(res, 'suppression').message}`);
+        } catch (err) {
+          if (err && err.status === 401) throw err;
+          failures.push(`suppression ${describeGoogleEvent(ev)} : ${(err && err.message) || 'erreur'}`);
+        }
+      }
+    }
+
+    /* 3) Bilan */
+    state.googleSync = { lastSyncAt: Date.now(), lastRange: viewRangeShort() };
+    saveState();
+
+    const parts = [];
+    if (created) parts.push(`${created} créé${created > 1 ? 's' : ''}`);
+    if (updated) parts.push(`${updated} mis à jour`);
+    if (deleted) parts.push(`${deleted} ancien${deleted > 1 ? 's' : ''} événement${deleted > 1 ? 's' : ''} supprimé${deleted > 1 ? 's' : ''}`);
+    const summary = `✅ ${events.length} repas synchronisé${events.length > 1 ? 's' : ''}${parts.length ? ' (' + parts.join(', ') + ')' : ''}.`;
+    if (failures.length) {
+      setInlineMsg(msgEl, 'error', `${summary} ⚠️ ${failures.length} échec${failures.length > 1 ? 's' : ''} : ${failures.slice(0, 3).join(' | ')}`);
+      showToast(`${failures.length} échec(s) pendant la synchronisation`);
+    } else {
+      setInlineMsg(msgEl, 'ok', summary);
+      showToast('Repas synchronisés avec Google Calendar ✅');
+    }
+  } catch (err) {
+    if (err && err.status === 401) saveGoogleToken(null);
+    const prefix = (created || updated || deleted)
+      ? `Interrompu après ${created} créé(s), ${updated} mis à jour, ${deleted} supprimé(s). `
+      : '';
+    setInlineMsg(msgEl, 'error', prefix + ((err && err.message) || 'Erreur inconnue pendant la synchronisation.'));
+    showToast('Synchronisation interrompue');
+  } finally {
+    sendBtn.textContent = originalLabel;
+    renderGoogleStatus();
+  }
+}
+
+/* ---------- Assistant IA : fournisseur, clés, erreurs ---------- */
+
+function aiProvider() {
+  return state && state.options && state.options.ai && state.options.ai.provider === 'gemini' ? 'gemini' : 'openrouter';
+}
+
+function aiProviderLabel(provider) {
+  return (provider || aiProvider()) === 'gemini' ? 'Gemini' : 'OpenRouter';
+}
+
+function aiKey(provider) {
+  const p = provider || aiProvider();
+  const value = p === 'gemini' ? state.options.ai.geminiKey : state.options.ai.openRouterKey;
+  return String(value || '').trim();
+}
+
+function aiModel(provider) {
+  const p = provider || aiProvider();
+  const value = p === 'gemini' ? state.options.ai.geminiModel : state.options.ai.openRouterModel;
+  return String(value || '').trim() || (p === 'gemini' ? DEFAULT_GEMINI_MODEL : DEFAULT_AI_MODEL);
+}
+
+function renderAiProviderBlocks() {
+  const provider = aiProvider();
+  const blockOpenRouter = $('#ai-block-openrouter');
+  const blockGemini = $('#ai-block-gemini');
+  if (blockOpenRouter) blockOpenRouter.hidden = provider !== 'openrouter';
+  if (blockGemini) blockGemini.hidden = provider !== 'gemini';
+}
+
+function openRouterError(status, data) {
+  const detail = data && data.error && data.error.message ? String(data.error.message) : '';
+  let msg;
+  if (status === 401 || status === 403) {
+    msg = 'Clé API OpenRouter refusée : vérifie-la dans l\u2019onglet Options.';
+  } else if (status === 402) {
+    msg = 'Crédit OpenRouter insuffisant pour ce modèle.';
+  } else if (status === 404) {
+    msg = 'Modèle OpenRouter introuvable : vérifie le nom du modèle dans Options (ex. « openrouter/free »).' + (detail ? ' Détail : ' + detail : '');
+  } else if (status === 429) {
+    msg = 'Quota ou limite de débit OpenRouter atteint : réessaie dans quelques instants (ou change de fournisseur dans Options).';
+  } else if (status >= 500) {
+    msg = `Service OpenRouter momentanément indisponible (${status}), réessaie plus tard.`;
+  } else {
+    msg = `Erreur OpenRouter (${status})` + (detail ? ' : ' + detail : '.');
+  }
+  const err = new Error(msg);
+  err.code = 'HTTP';
+  err.status = status;
+  err.provider = 'openrouter';
+  return err;
+}
+
+function geminiError(status, data) {
+  const detail = data && data.error && data.error.message ? String(data.error.message) : '';
+  let msg;
+  if (status === 400) {
+    msg = 'Requête refusée par Gemini (400) : vérifie le nom du modèle (ex. « ' + DEFAULT_GEMINI_MODEL + ' »).' + (detail ? ' Détail : ' + detail : '');
+  } else if (status === 401 || status === 403) {
+    msg = 'Clé API Gemini refusée ou non autorisée : vérifie-la dans l\u2019onglet Options.';
+  } else if (status === 404) {
+    msg = 'Modèle Gemini introuvable : vérifie le nom du modèle dans Options (ex. « ' + DEFAULT_GEMINI_MODEL + ' »).' + (detail ? ' Détail : ' + detail : '');
+  } else if (status === 429) {
+    msg = 'Quota ou limite de débit Gemini atteint : réessaie dans quelques instants (ou change de fournisseur dans Options).';
+  } else if (status >= 500) {
+    msg = `Gemini est momentanément indisponible (${status}), réessaie plus tard.`;
+  } else {
+    msg = `Erreur Gemini (${status})` + (detail ? ' : ' + detail : '.');
+  }
+  const err = new Error(msg);
+  err.code = 'HTTP';
+  err.status = status;
+  err.provider = 'gemini';
+  return err;
+}
+
+function aiErrorMessage(err) {
+  const code = err && err.code;
+  const provider = (err && err.provider) || aiProvider();
+  const name = aiProviderLabel(provider);
+  const keyPage = provider === 'gemini' ? 'aistudio.google.com/apikey' : 'openrouter.ai/keys';
+  if (code === 'NO_KEY') return `Aucune clé API ${name} : renseigne-la dans l\u2019onglet Options (clé gratuite sur ${keyPage}).`;
+  if (code === 'TIMEOUT') return `Délai dépassé (${Math.round(AI_TIMEOUT_MS / 1000)} s) : ${name} n\u2019a pas répondu à temps. Réessaie, ou change de fournisseur dans Options.`;
+  if (code === 'NETWORK') return `Erreur réseau ou appel bloqué par le navigateur (${name}) : vérifie ta connexion Internet.`;
+  if (code === 'UNPARSABLE') return `Réponse illisible du fournisseur ${name} (JSON invalide, même après un réessai). Réessaie ou change de fournisseur dans Options.`;
+  if (code === 'EMPTY') return `Réponse vide du fournisseur ${name}, réessaie.`;
+  return (err && err.message) || 'Erreur inconnue.';
+}
+
+/* Requête HTTP JSON avec délai maximal : le contrôleur couvre la requête ET la lecture du corps */
+async function aiFetchJson(url, options, provider) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+    let data = null;
+    try { data = await res.json(); } catch (err) { data = null; }
+    return { ok: res.ok, status: res.status, data: data };
+  } catch (err) {
+    const e = new Error('IA');
+    e.provider = provider;
+    if (err && err.name === 'AbortError') e.code = 'TIMEOUT';
+    else e.code = 'NETWORK';
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* OpenRouter — le modèle utilisé est exactement celui des Options (aucun repli) */
+async function askOpenRouter(messages) {
+  const key = aiKey('openrouter');
+  if (!key) {
+    const e = new Error('NO_KEY');
+    e.code = 'NO_KEY';
+    e.provider = 'openrouter';
+    throw e;
+  }
+  const model = aiModel('openrouter');
+  const res = await aiFetchJson(OPENROUTER_URL, {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Bearer ' + key,
+      'Content-Type': 'application/json',
+      'X-Title': 'Gestion des menus',
+    },
+    body: JSON.stringify({ model: model, temperature: 0.3, messages: messages }),
+  }, 'openrouter');
+  if (!res.ok) throw openRouterError(res.status, res.data);
+  const content = res.data && res.data.choices && res.data.choices[0] && res.data.choices[0].message
+    ? res.data.choices[0].message.content
+    : '';
+  if (!content) {
+    const e = new Error('EMPTY');
+    e.code = 'EMPTY';
+    e.provider = 'openrouter';
+    throw e;
+  }
+  return { content: String(content), model: model, provider: 'openrouter' };
+}
+
+/* Gemini — sortie JSON imposée (responseMimeType), clé en en-tête x-goog-api-key */
+async function askGemini(messages) {
+  const key = aiKey('gemini');
+  if (!key) {
+    const e = new Error('NO_KEY');
+    e.code = 'NO_KEY';
+    e.provider = 'gemini';
+    throw e;
+  }
+  const model = aiModel('gemini');
+
+  const systemParts = [];
+  const contents = [];
+  (Array.isArray(messages) ? messages : []).forEach((msg) => {
+    const text = String(msg && msg.content ? msg.content : '');
+    if (!text) return;
+    if (msg.role === 'system') { systemParts.push({ text: text }); return; }
+    const last = contents[contents.length - 1];
+    if (last && last.role === 'user') last.parts.push({ text: text });
+    else contents.push({ role: 'user', parts: [{ text: text }] });
+  });
+
+  const body = {
+    contents: contents.length ? contents : [{ role: 'user', parts: [{ text: '' }] }],
+    generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+  };
+  if (systemParts.length) body.system_instruction = { parts: systemParts };
+
+  const url = GEMINI_API_BASE + '/' + encodeURIComponent(model) + ':generateContent';
+  const res = await aiFetchJson(url, {
+    method: 'POST',
+    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }, 'gemini');
+  if (!res.ok) throw geminiError(res.status, res.data);
+
+  const candidates = res.data && Array.isArray(res.data.candidates) ? res.data.candidates : [];
+  const parts = candidates.length && candidates[0] && candidates[0].content && Array.isArray(candidates[0].content.parts)
+    ? candidates[0].content.parts
+    : [];
+  const content = parts.map((p) => String(p && p.text ? p.text : '')).join('').trim();
+  if (!content) {
+    const e = new Error('EMPTY');
+    e.code = 'EMPTY';
+    e.provider = 'gemini';
+    throw e;
+  }
+  return { content: content, model: model, provider: 'gemini' };
+}
+
+/* Point d'entrée unique : seul le fournisseur sélectionné dans les Options est appelé */
+async function askAi(messages) {
+  return aiProvider() === 'gemini' ? askGemini(messages) : askOpenRouter(messages);
+}
+
+/* Extraction tolérante du premier objet JSON (fences Markdown, texte autour…) */
+function extractJsonObject(text) {
+  const s = String(text || '');
+  const start = s.indexOf('{');
+  if (start === -1) return '';
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < s.length; i += 1) {
+    const ch = s.charAt(i);
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return s.slice(start, i + 1);
+    }
+  }
+  return '';
+}
+
+/* Nettoyage léger : BOM, caractères de contrôle, virgules finales avant } ou ] */
+function cleanupAiJson(text) {
+  let s = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+  s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
+  s = extractJsonObject(s);
+  if (!s) return '';
+  return s.replace(/,\s*([}\]])/g, '$1');
+}
+
+/* Parsing progressif : brut -> nettoyé -> guillemets typographiques convertis en " */
+function parseAiJson(content) {
+  const candidates = [];
+  const raw = extractJsonObject(content);
+  if (raw) candidates.push(raw);
+  const cleaned = cleanupAiJson(content);
+  if (cleaned && candidates.indexOf(cleaned) === -1) candidates.push(cleaned);
+  const quoted = cleaned ? cleaned.replace(/[\u201C\u201D]/g, '"') : '';
+  if (quoted && candidates.indexOf(quoted) === -1) candidates.push(quoted);
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    try {
+      return JSON.parse(candidates[i]);
+    } catch (err) { /* on essaie la variante suivante */ }
+  }
+  const e = new Error('UNPARSABLE');
+  e.code = 'UNPARSABLE';
+  throw e;
+}
+
+/* Ancien nom conservé pour compatibilité */
+function parseAiContent(content) {
+  return parseAiJson(content);
+}
+
+const AI_RETRY_PROMPT = 'Ta réponse précédente n\u2019était pas un JSON valide. Renvoie UNIQUEMENT l\u2019objet JSON demandé, sans texte autour, sans balise Markdown et sans virgule finale.';
+
+/*
+  Appel IA + parsing, avec UN seul réessai si le JSON est mal formé.
+  Délai maximal : AI_TIMEOUT_MS (12 s) par tentative (24 s dans le pire cas).
+  Les erreurs HTTP, réseau ou de délai ne sont pas réessayées (message immédiat).
+*/
+async function requestAiJson(messages) {
+  const provider = aiProvider();
+  const base = Array.isArray(messages) ? messages : [];
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const payload = attempt === 0 ? base : base.concat([{ role: 'user', content: AI_RETRY_PROMPT }]);
+    const result = await askAi(payload);
+    try {
+      const data = parseAiJson(result.content);
+      return { data: data, model: result.model, provider: result.provider, retried: attempt > 0 };
+    } catch (err) {
+      lastError = err;
+      lastError.provider = provider;
+    }
+  }
+  throw lastError;
+}
+
+/*
+  Bouton « en chargement » avec garantie de restauration :
+    - restauré par l'appelant dans un finally ;
+    - filet de sécurité : restauration automatique après 2 × 12 s + 5 s.
+*/
+function startButtonLoading(btn, label) {
+  const original = btn.textContent;
+  let restored = false;
+  let watchdog = null;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    if (watchdog) clearTimeout(watchdog);
+    btn.disabled = false;
+    btn.textContent = original;
+  };
+  btn.disabled = true;
+  btn.textContent = label;
+  watchdog = setTimeout(restore, AI_TIMEOUT_MS * 2 + 5000);
+  return restore;
+}
+
+/* ---------- OpenRouter : proposition d'ingrédients pour un élément ---------- */
+
+const AI_SYSTEM_PROMPT = 'Tu es un assistant de cuisine française. Tu réponds STRICTEMENT par un objet JSON valide, sans texte autour ni balises Markdown.';
+
+function normalizeAiIngredients(rawList) {
+  const out = [];
+  (Array.isArray(rawList) ? rawList : []).forEach((raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    const nom = String(raw.nom || raw.name || '').trim();
+    if (!nom) return;
+    const qteRaw = raw.quantite !== undefined ? raw.quantite : raw.quantity;
+    out.push({
+      nom: nom,
+      quantite: Math.max(0, roundQty(Number(qteRaw) || 0)),
+      unite: String(raw.unite || raw.unit || '').trim(),
+      rayon: String(raw.rayon || raw.aisle || '').trim(),
+    });
+  });
+  return out.slice(0, 25);
+}
+
+function buildIngredientPrompt(nom, personnes) {
+  return [
+    `Recette pour ${personnes} personne${personnes > 1 ? 's' : ''} : « ${nom} ».`,
+    'Renvoie uniquement un objet JSON de la forme :',
+    '{"ingredients":[{"nom":"Poulet fermier","quantite":1,"unite":"pièce","rayon":"Boucherie"}]}',
+    'Contraintes : 3 à 10 ingrédients, quantités adaptées au nombre de personnes.',
+    'Unités parmi : ' + UNITS.join(', ') + '.',
+    'Rayons parmi : ' + AISLES.join(', ') + '.',
+    'Noms d\u2019ingrédients en français, sans marque.',
+  ].join(' ');
+}
+
+async function suggestIngredientsForModal() {
+  const btn = $('#btn-suggest-ing');
+  const msgEl = $('#ai-suggest-msg');
+  const nameInput = $('#item-name');
+  const nom = nameInput.value.trim();
+
+  if (!nom) {
+    setInlineMsg(msgEl, 'error', 'Saisis d\u2019abord le nom de l\u2019élément (ex. « Poulet rôti »).');
+    nameInput.focus();
+    return;
+  }
+  const provider = aiProvider();
+  if (!aiKey(provider)) {
+    setInlineMsg(msgEl, 'error', aiErrorMessage({ code: 'NO_KEY', provider: provider }));
+    return;
+  }
+
+  const personnes = clampPersons($('#item-persons').value);
+  const model = aiModel(provider);
+  const requestId = ++aiRequestId;
+  const restore = startButtonLoading(btn, '⏳ Recherche…');
+  setInlineMsg(msgEl, 'info', `Interrogation du fournisseur ${aiProviderLabel(provider)} (${model}) — 12 s maximum par essai…`);
+
+  try {
+    const result = await requestAiJson([
+      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'user', content: buildIngredientPrompt(nom, personnes) },
+    ]);
+    if (requestId !== aiRequestId || $('#modal').hidden) return; /* réponse tardive ou fenêtre fermée : ignorée */
+
+    const ingredients = normalizeAiIngredients(result.data.ingredients);
+    if (!ingredients.length) {
+      setInlineMsg(msgEl, 'error', 'Le modèle n\u2019a proposé aucun ingrédient exploitable. Réessaie ou saisis-les à la main.');
+      return;
+    }
+
+    const rows = $$('#ing-rows .ing-row');
+    const hasContent = rows.some((row) => row.querySelector('.ing-name').value.trim() !== ''
+      || row.querySelector('.ing-qty').value !== '');
+    if (hasContent) {
+      const ok = window.confirm(`Remplacer les ${rows.length} ligne(s) d\u2019ingrédients actuelles par les ${ingredients.length} propositions ?`);
+      if (!ok) {
+        setInlineMsg(msgEl, 'info', 'Proposition ignorée — tes ingrédients n\u2019ont pas été modifiés.');
+        return;
+      }
+    }
+
+    $('#ing-rows').innerHTML = '';
+    ingredients.forEach((ing) => addIngredientRow(ing));
+    setInlineMsg(msgEl, 'ok', `${ingredients.length} ingrédient${ingredients.length > 1 ? 's' : ''} proposé${ingredients.length > 1 ? 's' : ''} par ${aiProviderLabel(result.provider)} (${result.model})${result.retried ? ' après un réessai' : ''} — vérifie puis clique sur « Enregistrer ».`);
+  } catch (err) {
+    if (requestId !== aiRequestId) return;
+    setInlineMsg(msgEl, 'error', aiErrorMessage(err));
+  } finally {
+    restore();
+  }
+}
+
+/* ---------- OpenRouter : préchargement du catalogue usuel ---------- */
+
+const PRESET_COUNTS = { plats: 15, feculents: 15, legumes: 15 };
+
+function buildPreloadPrompt(category) {
+  const c = CATEGORIES[category];
+  const exemples = category === 'plats'
+    ? 'poulet rôti, steak haché, poisson pané, gratin de pâtes'
+    : (category === 'feculents' ? 'riz, pâtes, purée, semoule, lentilles' : 'haricots verts, carottes, courgettes, épinards');
+  return [
+    `Donne ${PRESET_COUNTS[category]} « ${c.title.toLowerCase()} » de la cuisine française du quotidien (exemples : ${exemples}).`,
+    'Renvoie uniquement un objet JSON de la forme :',
+    '{"items":[{"nom":"Poulet rôti","personnes":4,"ingredients":[{"nom":"Poulet fermier","quantite":1,"unite":"pièce","rayon":"Boucherie"}]}]}',
+    'Contraintes : noms courts en français, sans doublon, 3 à 8 ingrédients par élément, quantités pour 4 personnes.',
+    'Unités parmi : ' + UNITS.join(', ') + '.',
+    'Rayons parmi : ' + AISLES.join(', ') + '.',
+  ].join(' ');
+}
+
+function normalizeAiItems(rawItems, max) {
+  const out = [];
+  const seen = new Set();
+  (Array.isArray(rawItems) ? rawItems : []).forEach((raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    const nom = String(raw.nom || raw.name || '').trim();
+    if (!nom) return;
+    const key = normalizeText(nom);
+    if (seen.has(key)) return;
+    const ingredients = normalizeAiIngredients(raw.ingredients);
+    if (!ingredients.length) return;
+    seen.add(key);
+    out.push({ nom: nom, personnes: clampPersons(raw.personnes), ingredients: ingredients });
+  });
+  return out.slice(0, max);
+}
+
+/* Ajoute des éléments générés au catalogue en ignorant les doublons (même nom) */
+function mergeAiItems(collected) {
+  const report = { added: { plats: 0, feculents: 0, legumes: 0 }, skipped: 0, total: 0 };
+  CATEGORY_ORDER.forEach((cat) => {
+    const items = collected[cat] || [];
+    if (!items.length) return;
+    const existing = new Set(state[cat].map((it) => normalizeText(it.nom)));
+    items.forEach((item) => {
+      const key = normalizeText(item.nom);
+      if (existing.has(key)) { report.skipped += 1; return; }
+      state[cat].push({ id: uid(), nom: item.nom, personnes: item.personnes, ingredients: item.ingredients });
+      existing.add(key);
+      report.added[cat] += 1;
+      report.total += 1;
+    });
+  });
+  if (report.total) { saveState(); renderAll(); }
+  return report;
+}
+
+async function preloadCatalogueViaAi() {
+  const btn = $('#btn-ai-preset');
+  const msgEl = $('#preset-msg');
+  const provider = aiProvider();
+  if (!aiKey(provider)) {
+    setInlineMsg(msgEl, 'error', aiErrorMessage({ code: 'NO_KEY', provider: provider }));
+    return;
+  }
+  const model = aiModel(provider);
+  const label = aiProviderLabel(provider);
+  const restore = startButtonLoading(btn, '⏳ Génération…');
+  const collected = {};
+  const failed = [];
+
+  try {
+    for (let i = 0; i < CATEGORY_ORDER.length; i += 1) {
+      const cat = CATEGORY_ORDER[i];
+      btn.textContent = `⏳ Génération ${i + 1}/3 (${CATEGORIES[cat].title.toLowerCase()})…`;
+      setInlineMsg(msgEl, 'info', `Génération ${i + 1}/3 — ${CATEGORIES[cat].title} avec ${label} (${model})…`);
+      try {
+        const result = await requestAiJson([
+          { role: 'system', content: AI_SYSTEM_PROMPT },
+          { role: 'user', content: buildPreloadPrompt(cat) },
+        ]);
+        const items = normalizeAiItems(result.data.items, PRESET_COUNTS[cat]);
+        if (items.length) collected[cat] = items;
+        else failed.push(CATEGORIES[cat].title + ' : réponse vide');
+      } catch (err) {
+        failed.push(CATEGORIES[cat].title + ' : ' + aiErrorMessage(err));
+        if (err && (err.status === 401 || err.status === 403)) break;
+      }
+    }
+
+    const generated = Object.keys(collected);
+    if (!generated.length) {
+      setInlineMsg(msgEl, 'error', 'Aucune catégorie générée. ' + failed.join(' | '));
+      return;
+    }
+
+    const counts = CATEGORY_ORDER
+      .map((cat) => `${CATEGORIES[cat].short} : ${(collected[cat] || []).length}`)
+      .join(' · ');
+    const ok = window.confirm(
+      `${label} (${model}) a proposé :\n\n${counts}\n\nAjouter ces éléments au catalogue ? Les doublons (même nom) seront ignorés.`
+    );
+    if (!ok) {
+      setInlineMsg(msgEl, 'info', 'Ajout annulé — rien n\u2019a été modifié.');
+      return;
+    }
+
+    const report = mergeAiItems(collected);
+    const parts = [];
+    CATEGORY_ORDER.forEach((cat) => {
+      if (report.added[cat]) parts.push(`${report.added[cat]} ${CATEGORIES[cat].short.toLowerCase()}`);
+    });
+    let text = `✅ ${report.total} élément${report.total > 1 ? 's' : ''} ajouté${report.total > 1 ? 's' : ''}`
+      + (parts.length ? ` (${parts.join(', ')})` : '')
+      + (report.skipped ? ` · ${report.skipped} doublon${report.skipped > 1 ? 's' : ''} ignoré${report.skipped > 1 ? 's' : ''}` : '')
+      + '.';
+    if (failed.length) text += ' ⚠️ ' + failed.join(' | ');
+    setInlineMsg(msgEl, failed.length ? 'error' : 'ok', text);
+    showToast(report.total ? `${report.total} éléments ajoutés au catalogue` : 'Aucun nouvel élément (doublons)');
+  } finally {
+    restore();
+  }
+}
+
+/* ---------- Catalogue usuel (cuisine française du quotidien) ---------- */
+
+/*
+  Format : [nom, [[ingrédient, quantité, unité, rayon], …]]
+  Les quantités sont prévues pour 4 personnes (personnes = 4).
+*/
+const PRESET_CATALOGUE = {
+  plats: [
+    ['Poulet rôti', [['Poulet fermier', 1, 'pièce', 'Boucherie'], ['Ail', 3, 'gousse', 'Fruits et légumes'], ['Citron', 1, 'pièce', 'Fruits et légumes'], ['Thym', 2, 'c. à café', 'Épicerie salée'], ['Huile d’olive', 3, 'c. à soupe', 'Épicerie salée']]],
+    ['Spaghetti bolognaise', [['Spaghetti', 400, 'g', 'Épicerie salée'], ['Bœuf haché', 500, 'g', 'Boucherie'], ['Tomates concassées', 800, 'g', 'Épicerie salée'], ['Oignon', 2, 'pièce', 'Fruits et légumes'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Parmesan râpé', 60, 'g', 'Crémerie']]],
+    ['Saumon grillé au citron', [['Pavé de saumon', 4, 'pièce', 'Poissonnerie'], ['Citron', 2, 'pièce', 'Fruits et légumes'], ['Ciboulette', 1, 'botte', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
+    ['Cuisses de poulet au four', [['Cuisses de poulet', 4, 'pièce', 'Boucherie'], ['Pommes de terre', 800, 'g', 'Fruits et légumes'], ['Ail', 3, 'gousse', 'Fruits et légumes'], ['Herbes de Provence', 2, 'c. à café', 'Épicerie salée'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
+    ['Steak haché grillé', [['Steak haché', 4, 'pièce', 'Boucherie'], ['Sel', 1, 'pincée', 'Épicerie salée'], ['Poivre', 1, 'pincée', 'Épicerie salée']]],
+    ['Bœuf bourguignon', [['Bœuf à braiser', 800, 'g', 'Boucherie'], ['Carottes', 3, 'pièce', 'Fruits et légumes'], ['Oignon', 2, 'pièce', 'Fruits et légumes'], ['Vin rouge', 50, 'cl', 'Boissons'], ['Champignons de Paris', 250, 'g', 'Fruits et légumes'], ['Farine', 2, 'c. à soupe', 'Épicerie salée']]],
+    ['Blanquette de veau', [['Épaule de veau', 800, 'g', 'Boucherie'], ['Carottes', 3, 'pièce', 'Fruits et légumes'], ['Poireau', 1, 'pièce', 'Fruits et légumes'], ['Crème fraîche', 20, 'cl', 'Crémerie'], ['Beurre', 30, 'g', 'Crémerie'], ['Farine', 2, 'c. à soupe', 'Épicerie salée']]],
+    ['Poisson blanc pané', [['Filet de poisson blanc', 4, 'pièce', 'Poissonnerie'], ['Chapelure', 100, 'g', 'Épicerie salée'], ['Œuf', 2, 'pièce', 'Crémerie'], ['Farine', 3, 'c. à soupe', 'Épicerie salée'], ['Huile de tournesol', 20, 'cl', 'Épicerie salée']]],
+    ['Cabillaud à la tomate', [['Dos de cabillaud', 4, 'pièce', 'Poissonnerie'], ['Tomates concassées', 400, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
+    ['Truite aux amandes', [['Truite', 4, 'pièce', 'Poissonnerie'], ['Amandes effilées', 50, 'g', 'Épicerie salée'], ['Beurre', 30, 'g', 'Crémerie'], ['Citron', 1, 'pièce', 'Fruits et légumes']]],
+    ['Gratin de pâtes au jambon', [['Pâtes', 400, 'g', 'Épicerie salée'], ['Jambon', 4, 'tranche', 'Boucherie'], ['Crème fraîche', 25, 'cl', 'Crémerie'], ['Fromage râpé', 100, 'g', 'Crémerie'], ['Lait', 20, 'cl', 'Crémerie']]],
+    ['Hachis parmentier', [['Bœuf haché', 500, 'g', 'Boucherie'], ['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Oignon', 2, 'pièce', 'Fruits et légumes'], ['Lait', 20, 'cl', 'Crémerie'], ['Beurre', 40, 'g', 'Crémerie'], ['Fromage râpé', 60, 'g', 'Crémerie']]],
+    ['Omelette nature', [['Œuf', 8, 'pièce', 'Crémerie'], ['Beurre', 15, 'g', 'Crémerie'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Quiche lorraine', [['Pâte brisée', 1, 'pièce', 'Surgelés'], ['Lardons', 200, 'g', 'Boucherie'], ['Œuf', 4, 'pièce', 'Crémerie'], ['Crème fraîche', 25, 'cl', 'Crémerie'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
+    ['Saucisses grillées', [['Saucisses', 8, 'pièce', 'Boucherie'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée']]],
+  ],
+  feculents: [
+    ['Riz basmati', [['Riz basmati', 300, 'g', 'Épicerie salée'], ['Bouillon de volaille', 1, 'cube', 'Épicerie salée'], ['Beurre', 15, 'g', 'Crémerie']]],
+    ['Purée maison', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Lait', 20, 'cl', 'Crémerie'], ['Beurre', 40, 'g', 'Crémerie'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
+    ['Pommes de terre sautées', [['Pommes de terre', 800, 'g', 'Fruits et légumes'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Beurre', 30, 'g', 'Crémerie'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
+    ['Riz long grain', [['Riz long grain', 300, 'g', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Coquillettes au beurre', [['Coquillettes', 400, 'g', 'Épicerie salée'], ['Beurre', 30, 'g', 'Crémerie'], ['Emmental râpé', 50, 'g', 'Crémerie']]],
+    ['Pommes de terre vapeur', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Persil', 0.5, 'botte', 'Fruits et légumes'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Gratin dauphinois', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Crème fraîche', 30, 'cl', 'Crémerie'], ['Lait', 20, 'cl', 'Crémerie'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
+    ['Frites maison', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Huile de friture', 50, 'cl', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Semoule', [['Semoule fine', 300, 'g', 'Épicerie salée'], ['Beurre', 20, 'g', 'Crémerie'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Boulgour', [['Boulgour', 300, 'g', 'Épicerie salée'], ['Bouillon de volaille', 1, 'cube', 'Épicerie salée'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée']]],
+    ['Quinoa', [['Quinoa', 300, 'g', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Lentilles vertes', [['Lentilles vertes', 300, 'g', 'Épicerie salée'], ['Carotte', 1, 'pièce', 'Fruits et légumes'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
+    ['Haricots blancs', [['Haricots blancs', 400, 'g', 'Épicerie salée'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
+    ['Pois cassés', [['Pois cassés', 300, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Carotte', 1, 'pièce', 'Fruits et légumes'], ['Lardons', 100, 'g', 'Boucherie']]],
+    ['Polenta', [['Polenta', 250, 'g', 'Épicerie salée'], ['Lait', 50, 'cl', 'Crémerie'], ['Beurre', 20, 'g', 'Crémerie'], ['Parmesan râpé', 40, 'g', 'Crémerie']]],
+  ],
+  legumes: [
+    ['Haricots verts', [['Haricots verts', 600, 'g', 'Fruits et légumes'], ['Beurre', 20, 'g', 'Crémerie'], ['Ail', 1, 'gousse', 'Fruits et légumes']]],
+    ['Ratatouille', [['Courgette', 2, 'pièce', 'Fruits et légumes'], ['Aubergine', 1, 'pièce', 'Fruits et légumes'], ['Poivron', 2, 'pièce', 'Fruits et légumes'], ['Tomates concassées', 400, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 3, 'c. à soupe', 'Épicerie salée']]],
+    ['Épinards à la crème', [['Épinards frais', 800, 'g', 'Fruits et légumes'], ['Crème fraîche', 15, 'cl', 'Crémerie'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
+    ['Petits pois', [['Petits pois', 500, 'g', 'Surgelés'], ['Beurre', 20, 'g', 'Crémerie'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Carottes râpées', [['Carottes', 4, 'pièce', 'Fruits et légumes'], ['Citron', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
+    ['Brocoli vapeur', [['Brocoli', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
+    ['Chou-fleur gratiné', [['Chou-fleur', 1, 'pièce', 'Fruits et légumes'], ['Lait', 25, 'cl', 'Crémerie'], ['Farine', 2, 'c. à soupe', 'Épicerie salée'], ['Beurre', 30, 'g', 'Crémerie'], ['Chapelure', 30, 'g', 'Épicerie salée']]],
+    ['Courgettes poêlées', [['Courgette', 3, 'pièce', 'Fruits et légumes'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
+    ['Tomates provençales', [['Tomate', 6, 'pièce', 'Fruits et légumes'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Persil', 0.5, 'botte', 'Fruits et légumes'], ['Chapelure', 40, 'g', 'Épicerie salée'], ['Huile d’olive', 3, 'c. à soupe', 'Épicerie salée']]],
+    ['Salade verte', [['Salade verte', 1, 'pièce', 'Fruits et légumes'], ['Vinaigre balsamique', 1, 'c. à soupe', 'Épicerie salée'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée'], ['Moutarde', 1, 'c. à café', 'Épicerie salée']]],
+    ['Endives au jambon', [['Endives', 4, 'pièce', 'Fruits et légumes'], ['Jambon', 4, 'tranche', 'Boucherie'], ['Crème fraîche', 15, 'cl', 'Crémerie'], ['Comté râpé', 50, 'g', 'Crémerie']]],
+    ['Poireaux vinaigrette', [['Poireau', 4, 'pièce', 'Fruits et légumes'], ['Vinaigre balsamique', 1, 'c. à soupe', 'Épicerie salée'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée'], ['Moutarde', 1, 'c. à café', 'Épicerie salée']]],
+    ['Betteraves', [['Betteraves cuites', 400, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée']]],
+    ['Champignons poêlés', [['Champignons de Paris', 400, 'g', 'Fruits et légumes'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Persil', 0.5, 'botte', 'Fruits et légumes'], ['Beurre', 20, 'g', 'Crémerie']]],
+    ['Poivrons grillés', [['Poivron', 3, 'pièce', 'Fruits et légumes'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
+  ],
+};
+
+/* Ajoute le catalogue usuel en ignorant les doublons (même nom, dans la même catégorie) */
+function applyPresetCatalogue() {
+  const report = { added: { plats: 0, feculents: 0, legumes: 0 }, skipped: 0, total: 0 };
+  CATEGORY_ORDER.forEach((cat) => {
+    const existing = new Set(state[cat].map((it) => normalizeText(it.nom)));
+    (PRESET_CATALOGUE[cat] || []).forEach((entry) => {
+      const nom = entry[0];
+      const key = normalizeText(nom);
+      if (existing.has(key)) { report.skipped += 1; return; }
+      state[cat].push({
+        id: uid(),
+        nom: nom,
+        personnes: DEFAULT_PERSONS,
+        ingredients: (entry[1] || []).map((ing) => ({
+          nom: ing[0],
+          quantite: Math.max(0, Number(ing[1]) || 0),
+          unite: ing[2] || '',
+          rayon: ing[3] || '',
+        })),
+      });
+      existing.add(key);
+      report.added[cat] += 1;
+      report.total += 1;
+    });
+  });
+  if (report.total) { saveState(); renderAll(); }
+  return report;
+}
+
+function loadPresetFromButton() {
+  const msgEl = $('#preset-msg');
+  const n = {
+    plats: PRESET_CATALOGUE.plats.length,
+    feculents: PRESET_CATALOGUE.feculents.length,
+    legumes: PRESET_CATALOGUE.legumes.length,
+  };
+  const ok = window.confirm(
+    `Ajouter le catalogue usuel (${n.plats} plats, ${n.feculents} féculents, ${n.legumes} légumes) ?\n\n` +
+    'Les éléments déjà présents (même nom) seront ignorés : rien n\u2019est supprimé ni modifié.'
+  );
+  if (!ok) return;
+  const r = applyPresetCatalogue();
+  const text = r.total
+    ? `✅ ${r.total} élément${r.total > 1 ? 's' : ''} ajouté${r.total > 1 ? 's' : ''} (${r.added.plats} plats, ${r.added.feculents} féculents, ${r.added.legumes} légumes)`
+      + (r.skipped ? ` · ${r.skipped} ignoré${r.skipped > 1 ? 's' : ''} car déjà présent${r.skipped > 1 ? 's' : ''}` : '') + '.'
+    : `Tous les éléments du catalogue usuel sont déjà présents (${r.skipped} ignorés).`;
+  setInlineMsg(msgEl, r.total ? 'ok' : 'info', text);
+  showToast(r.total ? `${r.total} éléments ajoutés au catalogue` : 'Catalogue déjà complet');
+}
+
+/* Proposition unique au premier lancement de la V3 */
+function offerPresetOnce() {
+  if (!state || !state.flags || state.flags.presetOffered) return;
+  state.flags.presetOffered = true;
+  saveState();
+  const ok = window.confirm(
+    'Ajouter le catalogue usuel de la cuisine française ?\n\n' +
+    '15 plats principaux, 15 féculents et 15 légumes (ingrédients prévus pour 4 personnes).\n\n' +
+    'Rien n\u2019est écrasé : les éléments déjà présents (même nom) sont ignorés. Tu pourras recharger ce catalogue plus tard dans l\u2019onglet Options.'
+  );
+  if (!ok) return;
+  const r = applyPresetCatalogue();
+  if (r.total) showToast(`${r.total} éléments ajoutés au catalogue usuel ✅`);
+}
+
+/* ---------- Sauvegarde et partage des données (export / import JSON) ---------- */
+
+/*
+  Le fichier exporté contient catalogue, repas enregistrés, liste de courses et
+  réglages NON secrets. Les clés API et le Client ID Google sont volontairement exclus.
+*/
+function buildExportPayload() {
+  const opt = state.options;
+  return {
+    app: 'gestion-menus',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data: {
+      plats: state.plats,
+      feculents: state.feculents,
+      legumes: state.legumes,
+      meals: state.meals,
+      courses: state.courses,
+      options: {
+        startDate: opt.startDate,
+        midi: opt.midi,
+        soir: opt.soir,
+        ai: {
+          provider: opt.ai.provider,
+          openRouterModel: opt.ai.openRouterModel,
+          geminiModel: opt.ai.geminiModel,
+        },
+        google: { calendarId: opt.google.calendarId },
+      },
+    },
+  };
+}
+
+function exportData() {
+  const msgEl = $('#data-msg');
+  try {
+    const payload = buildExportPayload();
+    const name = `gestion-menus-donnees-${dateKey(new Date())}.json`;
+    downloadFile(name, JSON.stringify(payload, null, 2), 'application/json');
+    setInlineMsg(msgEl, 'ok', `Fichier « ${name} » téléchargé (catalogue, repas, courses et réglages — sans tes clés API ni ton Client ID).`);
+    showToast('Données exportées ✅');
+  } catch (err) {
+    setInlineMsg(msgEl, 'error', 'Export impossible : ' + ((err && err.message) || 'erreur inconnue'));
+  }
+}
+
+/* Importe un JSON (enveloppe {app, data} ou état brut), en conservant les secrets locaux */
+function importDataFromText(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(text == null ? '' : text));
+  } catch (err) {
+    throw new Error('Fichier illisible : ce n\u2019est pas du JSON valide.');
+  }
+  if (!parsed || typeof parsed !== 'object') throw new Error('Fichier illisible : contenu inattendu.');
+  const source = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+  const hasData = ['plats', 'feculents', 'legumes', 'meals', 'courses'].some((key) => source[key] !== undefined);
+  if (!hasData) throw new Error('Format non reconnu : ce fichier ne contient pas de données « Gestion des menus ».');
+
+  const imported = normalizeState(source);
+  /* les secrets et réglages locaux non exportés sont conservés */
+  imported.options.google.clientId = state.options.google.clientId;
+  imported.options.ai.openRouterKey = state.options.ai.openRouterKey;
+  imported.options.ai.geminiKey = state.options.ai.geminiKey;
+  imported.options.google.calendarId = String(imported.options.google.calendarId || '').trim() || 'primary';
+
+  state = imported;
+  viewStart = parseDateKey(state.options.startDate);
+  if (isNaN(viewStart.getTime())) viewStart = parseDateKey(defaultStartDate());
+  personDrafts = {};
+  saveState();
+  renderAll();
+
+  return {
+    plats: state.plats.length,
+    feculents: state.feculents.length,
+    legumes: state.legumes.length,
+    repas: Object.keys(state.meals).length,
+  };
+}
+
+function handleImportFile(file) {
+  const msgEl = $('#data-msg');
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function () {
+    try {
+      const ok = window.confirm(
+        'Remplacer tes données actuelles (catalogue, repas, liste de courses, réglages) par celles du fichier ?\n\n' +
+        'Tes clés API et ton Client ID Google sont conservés.'
+      );
+      if (!ok) {
+        setInlineMsg(msgEl, 'info', 'Import annulé — rien n\u2019a été modifié.');
+        return;
+      }
+      const r = importDataFromText(String(reader.result || ''));
+      setInlineMsg(msgEl, 'ok', `✅ Import terminé : ${r.plats} plats, ${r.feculents} féculents, ${r.legumes} légumes, ${r.repas} repas enregistrés.`);
+      showToast('Données importées ✅');
+    } catch (err) {
+      setInlineMsg(msgEl, 'error', (err && err.message) || 'Import impossible.');
+    }
+  };
+  reader.onerror = function () {
+    setInlineMsg(msgEl, 'error', 'Lecture du fichier impossible.');
+  };
+  reader.readAsText(file);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
