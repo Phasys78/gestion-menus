@@ -27,6 +27,7 @@
   <button class="tab" type="button" role="tab" data-tab="planning"><span class="tab-ico" aria-hidden="true">🗓️</span><span class="tab-txt">Planning</span></button>
   <button class="tab" type="button" role="tab" data-tab="courses"><span class="tab-ico" aria-hidden="true">🛒</span><span class="tab-txt">Courses</span><span class="badge" id="badge-courses" hidden>0</span></button>
   <button class="tab" type="button" role="tab" data-tab="history"><span class="tab-ico" aria-hidden="true">🕘</span><span class="tab-txt">Historique</span></button>
+  <button class="tab" type="button" role="tab" data-tab="menutypes"><span class="tab-ico" aria-hidden="true">📋</span><span class="tab-txt">Menus types</span></button>
   <button class="tab" type="button" role="tab" data-tab="options"><span class="tab-ico" aria-hidden="true">⚙️</span><span class="tab-txt">Options</span></button>
 </nav>
 
@@ -60,6 +61,7 @@
 
     <div class="week-actions">
       <button class="btn ghost small" type="button" id="btn-start-date">↺ Retour à la date de départ</button>
+      <button class="btn ghost small" type="button" id="btn-save-week-template">💾 Enregistrer comme menu type</button>
       <span class="hint">Plat principal, féculent et légume sont tous facultatifs.</span>
     </div>
 
@@ -125,6 +127,35 @@
     </div>
     <p class="hint">Un seul repas est conservé par date et par créneau (midi / soir) : la dernière saisie remplace la précédente.</p>
     <div id="history-list" class="history"></div>
+  </section>
+
+  <!-- ==================== MENUS TYPES ==================== -->
+  <section id="tab-menutypes" class="tab-panel" role="tabpanel" hidden>
+    <div id="menutypes-list">
+      <div class="panel-head">
+        <h2>📋 Menus types</h2>
+        <button class="btn primary" type="button" id="btn-new-menu-type">＋ Créer un menu type</button>
+      </div>
+      <p class="hint">Un menu type est un modèle de semaine (Jour 1 → Jour 7, <strong>sans dates</strong>) que tu peux réutiliser sur n'importe quelle semaine du planning.</p>
+      <p class="inline-msg" id="menutypes-msg" hidden></p>
+      <div id="menutypes-cards" class="cards"></div>
+    </div>
+
+    <div id="menutypes-editor" hidden>
+      <div class="panel-head">
+        <h2 id="mt-editor-title">＋ Nouveau menu type</h2>
+      </div>
+      <label class="field">
+        <span>Nom du menu type</span>
+        <input type="text" id="mt-editor-name" maxlength="60" placeholder="Ex. Semaine classique" autocomplete="off">
+      </label>
+      <div id="mt-editor-days" class="mt-days"></div>
+      <div class="mt-actions">
+        <button class="btn ghost" type="button" id="btn-mt-editor-cancel">Annuler</button>
+        <button class="btn primary" type="button" id="btn-mt-editor-save">💾 Enregistrer un menu type</button>
+      </div>
+      <p class="inline-msg" id="mt-editor-msg" hidden></p>
+    </div>
   </section>
 
   <!-- ==================== OPTIONS ==================== -->
@@ -296,6 +327,70 @@
         <button type="submit" class="btn primary">Enregistrer</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ==================== MODALE : ENREGISTRER UN MENU TYPE ==================== -->
+<div id="mt-modal" class="modal-root" hidden>
+  <div class="modal-backdrop" data-close-mt-modal></div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt-modal-title">
+    <div class="modal-header">
+      <h3 id="mt-modal-title">Enregistrer un menu type</h3>
+      <button class="modal-close" type="button" id="mt-modal-close" aria-label="Fermer">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="mt-save-block">
+        <h4>＋ Créer un nouveau menu type</h4>
+        <label class="field">
+          <span>Nom du modèle</span>
+          <input type="text" id="mt-save-name" maxlength="60" placeholder="Ex. Semaine classique" autocomplete="off">
+        </label>
+        <button class="btn primary" type="button" id="mt-save-create">Créer ce menu type</button>
+      </div>
+
+      <div class="mt-save-block">
+        <h4>♻️ Ou écraser un menu type existant</h4>
+        <label class="field">
+          <span>Menu type à remplacer</span>
+          <select id="mt-save-target"></select>
+        </label>
+        <button class="btn" type="button" id="mt-save-overwrite">Écraser ce menu type</button>
+      </div>
+
+      <p class="inline-msg" id="mt-save-msg" hidden></p>
+      <div class="modal-footer">
+        <button type="button" class="btn ghost" id="mt-save-cancel">Annuler</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODALE : IMPORTER UN MENU TYPE ==================== -->
+<div id="mt-import-modal" class="modal-root" hidden>
+  <div class="modal-backdrop" data-close-mt-import></div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt-import-title">
+    <div class="modal-header">
+      <h3 id="mt-import-title">📥 Importer dans le planning</h3>
+      <button class="modal-close" type="button" id="mt-import-close" aria-label="Fermer">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint" id="mt-import-info"></p>
+      <div class="mt-import-modes">
+        <label class="mt-radio">
+          <input type="radio" name="mt-import-mode" value="fill">
+          <span><strong>Compléter uniquement les repas vides</strong><br><span class="hint">Les repas déjà saisis sont conservés.</span></span>
+        </label>
+        <label class="mt-radio">
+          <input type="radio" name="mt-import-mode" value="replace">
+          <span><strong>Remplacer toute la semaine</strong><br><span class="hint">Les repas existants de ces 7 jours sont effacés puis remplacés par le modèle.</span></span>
+        </label>
+      </div>
+      <p class="inline-msg" id="mt-import-msg" hidden></p>
+      <div class="modal-footer">
+        <button type="button" class="btn ghost" id="mt-import-cancel">Annuler</button>
+        <button type="button" class="btn primary" id="mt-import-ok">📥 Importer</button>
+      </div>
+    </div>
   </div>
 </div>
 

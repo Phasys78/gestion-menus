@@ -14,6 +14,8 @@
 
 const STORAGE_KEY = 'gestionMenus.v2';
 const LEGACY_KEY = 'gestionMenus.v1';
+const MENU_TYPES_KEY = 'gestionMenus.menuTypes.v1';
+const MENU_TYPES_VERSION = 1;
 
 /* Google Calendar (API + Google Identity Services) */
 const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
@@ -288,6 +290,13 @@ let personDrafts = {};           /* personnes saisies avant le 1er choix d'un re
 let migrationHappened = false;
 let googleToken = null;          /* { accessToken, expiresAt } — jamais dans le localStorage */
 let aiRequestId = 0;             /* jeton anti-réponse tardive pour les appels IA */
+
+/* Menus types (modèles de semaine) — stockés dans leur propre clé localStorage */
+let menuTypes = [];
+let menuTypesView = 'list';      /* 'list' | 'editor' */
+let editingMenuTypeId = null;    /* id du modèle en cours d'édition (null = nouveau) */
+let pendingSaveJours = null;     /* jours à enregistrer via la modale */
+let pendingImportTypeId = null;  /* modèle à importer */
 
 /* ---------- Valeurs par défaut ---------- */
 
@@ -815,6 +824,7 @@ function showTab(name) {
   if (name === 'history') renderHistory();
   if (name === 'options') renderOptions();
   if (name === 'planning') renderPlanning();
+  if (name === 'menutypes') renderMenuTypes();
   window.scrollTo(0, 0);
 }
 
@@ -824,6 +834,7 @@ function renderAll() {
   renderCourses();
   renderHistory();
   renderOptions();
+  renderMenuTypes();
 }
 
 /* ---------- Catalogue : affichage ---------- */
@@ -1776,7 +1787,7 @@ function exportICS() {
 function resetAll() {
   const ok = window.confirm(
     'Réinitialiser toutes les données (catalogue, repas enregistrés, liste de courses, dates et horaires) et revenir aux exemples ?\n\n' +
-    'Ton Google Client ID et ta clé OpenRouter sont conservés. La sauvegarde de secours de la V1 (gestionMenus.v1) n\u2019est pas supprimée.'
+    'Tes menus types et tes clés (Google, OpenRouter, Gemini) sont conservés. La sauvegarde de secours de la V1 (gestionMenus.v1) n\u2019est pas supprimée.'
   );
   if (!ok) return;
   const keepGoogle = Object.assign({}, state.options.google);
@@ -1826,7 +1837,10 @@ function bindEvents() {
   $('#btn-cancel').addEventListener('click', closeModal);
   $$('[data-close-modal]').forEach((el) => el.addEventListener('click', closeModal));
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('#modal').hidden) closeModal();
+    if (event.key !== 'Escape') return;
+    if (!$('#modal').hidden) closeModal();
+    else if (!$('#mt-modal').hidden) closeSaveMenuTypeModal();
+    else if (!$('#mt-import-modal').hidden) closeImportMenuTypeModal();
   });
 
   /* Planning */
@@ -1891,6 +1905,24 @@ function bindEvents() {
     handleImportFile(file);
   });
 
+  /* Menus types (modèles de semaine) */
+  $('#btn-new-menu-type').addEventListener('click', () => openMenuTypeEditor(null));
+  $('#menutypes-cards').addEventListener('click', onMenuTypesClick);
+  $('#btn-mt-editor-cancel').addEventListener('click', closeMenuTypeEditor);
+  $('#btn-mt-editor-save').addEventListener('click', onEditorSaveMenuType);
+  $('#mt-editor-days').addEventListener('change', updateTemplateSummaries);
+  $('#mt-editor-days').addEventListener('click', onEditorStepperClick);
+  $('#btn-save-week-template').addEventListener('click', () => openSaveMenuTypeModal(menuTypeFromWeek(), {}));
+  $('#mt-save-create').addEventListener('click', () => saveMenuTypeFromModal('create'));
+  $('#mt-save-overwrite').addEventListener('click', () => saveMenuTypeFromModal('overwrite'));
+  $('#mt-save-cancel').addEventListener('click', closeSaveMenuTypeModal);
+  $('#mt-modal-close').addEventListener('click', closeSaveMenuTypeModal);
+  $$('[data-close-mt-modal]').forEach((el) => el.addEventListener('click', closeSaveMenuTypeModal));
+  $('#mt-import-ok').addEventListener('click', confirmImportMenuType);
+  $('#mt-import-cancel').addEventListener('click', closeImportMenuTypeModal);
+  $('#mt-import-close').addEventListener('click', closeImportMenuTypeModal);
+  $$('[data-close-mt-import]').forEach((el) => el.addEventListener('click', closeImportMenuTypeModal));
+
   /* OpenRouter (proposition d'ingrédients + catalogue usuel) */
   $('#btn-suggest-ing').addEventListener('click', suggestIngredientsForModal);
   $('#btn-preset').addEventListener('click', loadPresetFromButton);
@@ -1908,6 +1940,7 @@ function init() {
   fillDatalist('gemini-models', GEMINI_MODEL_SUGGESTIONS);
   state = loadState();
   googleToken = loadGoogleToken();
+  menuTypes = loadMenuTypes();
 
   viewStart = parseDateKey(state.options.startDate);
   if (isNaN(viewStart.getTime())) viewStart = parseDateKey(defaultStartDate());
@@ -3041,6 +3074,7 @@ function buildExportPayload() {
       legumes: state.legumes,
       meals: state.meals,
       courses: state.courses,
+      menuTypes: menuTypes,
       options: {
         startDate: opt.startDate,
         midi: opt.midi,
@@ -3083,6 +3117,11 @@ function importDataFromText(text) {
   if (!hasData) throw new Error('Format non reconnu : ce fichier ne contient pas de données « Gestion des menus ».');
 
   const imported = normalizeState(source);
+  /* les menus types ne sont remplacés que s'ils sont présents dans le fichier */
+  if (Array.isArray(source.menuTypes)) {
+    menuTypes = normalizeMenuTypesList(source.menuTypes);
+    saveMenuTypes();
+  }
   /* les secrets et réglages locaux non exportés sont conservés */
   imported.options.google.clientId = state.options.google.clientId;
   imported.options.ai.openRouterKey = state.options.ai.openRouterKey;
@@ -3101,6 +3140,7 @@ function importDataFromText(text) {
     feculents: state.feculents.length,
     legumes: state.legumes.length,
     repas: Object.keys(state.meals).length,
+    menusTypes: menuTypes.length,
   };
 }
 
@@ -3119,7 +3159,7 @@ function handleImportFile(file) {
         return;
       }
       const r = importDataFromText(String(reader.result || ''));
-      setInlineMsg(msgEl, 'ok', `✅ Import terminé : ${r.plats} plats, ${r.feculents} féculents, ${r.legumes} légumes, ${r.repas} repas enregistrés.`);
+      setInlineMsg(msgEl, 'ok', `✅ Import terminé : ${r.plats} plats, ${r.feculents} féculents, ${r.legumes} légumes, ${r.repas} repas enregistrés, ${r.menusTypes} menu${r.menusTypes > 1 ? 's' : ''} type${r.menusTypes > 1 ? 's' : ''}.`);
       showToast('Données importées ✅');
     } catch (err) {
       setInlineMsg(msgEl, 'error', (err && err.message) || 'Import impossible.');
@@ -3129,6 +3169,595 @@ function handleImportFile(file) {
     setInlineMsg(msgEl, 'error', 'Lecture du fichier impossible.');
   };
   reader.readAsText(file);
+}
+
+/* =========================================================
+   Menus types (modèles de semaine, sans dates)
+   Stockés dans leur propre clé localStorage (MENU_TYPES_KEY).
+   ========================================================= */
+
+/* ---------- Menus types : données ---------- */
+
+function saveMenuTypes() {
+  try {
+    localStorage.setItem(MENU_TYPES_KEY, JSON.stringify({ version: MENU_TYPES_VERSION, types: menuTypes }));
+  } catch (err) {
+    console.warn('Impossible de sauvegarder les menus types.', err);
+  }
+}
+
+function loadMenuTypes() {
+  try {
+    const raw = localStorage.getItem(MENU_TYPES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const list = parsed && Array.isArray(parsed.types) ? parsed.types : parsed;
+    return normalizeMenuTypesList(list);
+  } catch (err) {
+    console.warn('Menus types illisibles.', err);
+    return [];
+  }
+}
+
+function normalizeMenuTypeSlot(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return {
+    platId: String(s.platId || ''),
+    feculentId: String(s.feculentId || ''),
+    legumeId: String(s.legumeId || ''),
+    personnes: clampPersons(s.personnes),
+  };
+}
+
+function normalizeMenuTypeDay(raw) {
+  const d = raw && typeof raw === 'object' ? raw : {};
+  return { midi: normalizeMenuTypeSlot(d.midi), soir: normalizeMenuTypeSlot(d.soir) };
+}
+
+/* Toujours 7 jours (index 0..6 = Jour 1..Jour 7), aucune date */
+function normalizeDays(rawJours) {
+  const src = Array.isArray(rawJours) ? rawJours : [];
+  const jours = [];
+  for (let i = 0; i < 7; i += 1) jours.push(normalizeMenuTypeDay(src[i]));
+  return jours;
+}
+
+function emptyDays() { return normalizeDays([]); }
+
+function newMenuTypeId() {
+  let id = 'mt_' + uid();
+  let guard = 0;
+  while (findMenuTypeById(id) && guard < 5) { id = 'mt_' + uid(); guard += 1; }
+  return id;
+}
+
+function normalizeMenuType(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nom = String(raw.nom == null ? '' : raw.nom).trim();
+  if (!nom) return null;
+  const creeLe = Number(raw.creeLe) || Date.now();
+  return {
+    id: String(raw.id || '').trim() || newMenuTypeId(),
+    nom: nom,
+    creeLe: creeLe,
+    modifieLe: Number(raw.modifieLe) || creeLe,
+    jours: normalizeDays(raw.jours),
+  };
+}
+
+/* Défensif : un seul enregistrement par id (on garde le plus récemment modifié) */
+function normalizeMenuTypesList(rawList) {
+  const out = [];
+  const indexById = new Map();
+  (Array.isArray(rawList) ? rawList : []).forEach((raw) => {
+    const type = normalizeMenuType(raw);
+    if (!type) return;
+    if (indexById.has(type.id)) {
+      const idx = indexById.get(type.id);
+      if (type.modifieLe >= out[idx].modifieLe) out[idx] = type;
+      return;
+    }
+    indexById.set(type.id, out.length);
+    out.push(type);
+  });
+  return out;
+}
+
+function findMenuTypeById(id) {
+  if (!id) return null;
+  return menuTypes.find((t) => t.id === id) || null;
+}
+
+/* Comparaison de noms : insensible à la casse, aux accents et aux espaces */
+function findMenuTypeByName(nom) {
+  const key = normalizeText(nom);
+  if (!key) return null;
+  return menuTypes.find((t) => normalizeText(t.nom) === key) || null;
+}
+
+/* ---------- Menus types : écriture (toujours par id) ---------- */
+
+/*
+  Écriture unique :
+   - un id existant est fourni → on écrase CETTE entrée (même id, creeLe conservé, modifieLe mis à jour) ;
+   - sinon → nouveau modèle avec un id neuf.
+  Le nom n'est jamais une clé : il sert seulement à l'affichage et à l'avertissement de doublon.
+*/
+function upsertMenuType(payload) {
+  const data = payload || {};
+  const jours = normalizeDays(data.jours);
+  const now = Date.now();
+  const existing = data.id ? findMenuTypeById(data.id) : null;
+
+  if (existing) {
+    existing.jours = jours;
+    const nom = String(data.nom == null ? '' : data.nom).trim();
+    if (nom) existing.nom = nom;
+    existing.modifieLe = now;
+    saveMenuTypes();
+    return { created: false, item: existing };
+  }
+
+  const nom = String(data.nom == null ? '' : data.nom).trim() || 'Menu type';
+  const item = { id: newMenuTypeId(), nom: nom, creeLe: now, modifieLe: now, jours: jours };
+  menuTypes.push(item);
+  saveMenuTypes();
+  return { created: true, item: item };
+}
+
+function deleteMenuType(id) {
+  const type = findMenuTypeById(id);
+  if (!type) return;
+  if (!window.confirm(`Supprimer le menu type « ${type.nom} » ?`)) return;
+  menuTypes = menuTypes.filter((t) => t.id !== id);
+  saveMenuTypes();
+  renderMenuTypes();
+  showToast(`Menu type « ${type.nom} » supprimé`);
+}
+
+function duplicateMenuType(id) {
+  const type = findMenuTypeById(id);
+  if (!type) return;
+  let nom = type.nom + ' (copie)';
+  let n = 2;
+  while (findMenuTypeByName(nom)) {
+    nom = type.nom + ' (copie ' + n + ')';
+    n += 1;
+  }
+  const now = Date.now();
+  menuTypes.push({
+    id: newMenuTypeId(),
+    nom: nom,
+    creeLe: now,
+    modifieLe: now,
+    jours: normalizeDays(type.jours),
+  });
+  saveMenuTypes();
+  renderMenuTypes();
+  showToast(`Menu type dupliqué : « ${nom} »`);
+}
+
+function countMenuTypeMeals(type) {
+  let n = 0;
+  if (!type) return 0;
+  normalizeDays(type.jours).forEach((day) => {
+    SLOTS.forEach((slot) => {
+      const s = day[slot.id];
+      if (s && (s.platId || s.feculentId || s.legumeId)) n += 1;
+    });
+  });
+  return n;
+}
+
+/* Construit un modèle (7 jours) à partir des 7 jours affichés dans le Planning */
+function menuTypeFromWeek() {
+  const jours = [];
+  viewDates().forEach((day) => {
+    const dateStr = dateKey(day);
+    const dayData = { midi: normalizeMenuTypeSlot(null), soir: normalizeMenuTypeSlot(null) };
+    SLOTS.forEach((slot) => {
+      const meal = getMeal(dateStr, slot.id);
+      if (!meal) return;
+      dayData[slot.id] = {
+        platId: meal.platId || '',
+        feculentId: meal.feculentId || '',
+        legumeId: meal.legumeId || '',
+        personnes: clampPersons(meal.personnes),
+      };
+    });
+    jours.push(dayData);
+  });
+  return jours;
+}
+
+/*
+  Applique un modèle aux 7 jours affichés (donc à partir de la date de début en cours) :
+    - mode 'fill'    : les créneaux déjà remplis sont conservés ;
+    - mode 'replace' : tous les repas de ces 7 jours sont d'abord effacés.
+  Les références disparues du catalogue sont ignorées proprement (et signalées dans `missing`).
+  L'écriture passe par setMeal() : même règle d'écrasement que le Planning, donc historique et
+  liste de courses sont à jour automatiquement.
+*/
+function applyMenuType(menuType, mode) {
+  const result = { written: 0, skippedFilled: 0, removed: 0, missing: [], startDate: dateKey(viewStart) };
+  if (!menuType) return result;
+  const jours = normalizeDays(menuType.jours);
+
+  if (mode === 'replace') {
+    viewDates().forEach((day) => {
+      const dateStr = dateKey(day);
+      SLOTS.forEach((slot) => {
+        const key = mealKey(dateStr, slot.id);
+        if (state.meals[key]) {
+          delete state.meals[key];
+          result.removed += 1;
+        }
+      });
+    });
+  }
+
+  const missing = new Set();
+  viewDates().forEach((day, index) => {
+    const dateStr = dateKey(day);
+    SLOTS.forEach((slot) => {
+      const src = jours[index][slot.id];
+      const ids = { platId: src.platId, feculentId: src.feculentId, legumeId: src.legumeId };
+      const present = CATEGORY_ORDER.filter((cat) => ids[CATEGORIES[cat].mealField]);
+      if (!present.length) return;
+
+      const key = mealKey(dateStr, slot.id);
+      if (mode === 'fill' && state.meals[key]) { result.skippedFilled += 1; return; }
+
+      const patch = { platId: '', feculentId: '', legumeId: '', personnes: clampPersons(src.personnes) };
+      let valid = 0;
+      present.forEach((cat) => {
+        const field = CATEGORIES[cat].mealField;
+        const id = ids[field];
+        if (findItem(cat, id)) {
+          patch[field] = id;
+          valid += 1;
+        } else {
+          missing.add(id);
+        }
+      });
+      if (!valid) return; /* rien d'exploitable pour ce créneau : on n'écrit rien */
+      setMeal(dateStr, slot.id, patch);
+      result.written += 1;
+    });
+  });
+
+  result.missing = Array.from(missing);
+  if (result.written || result.removed) {
+    saveState();
+    renderAll();
+  }
+  return result;
+}
+
+/* ---------- Menus types : liste et aperçu ---------- */
+
+function renderMenuTypes() {
+  const listEl = $('#menutypes-list');
+  const editorEl = $('#menutypes-editor');
+  if (!listEl || !editorEl) return;
+  const showEditor = menuTypesView === 'editor';
+  listEl.hidden = showEditor;
+  editorEl.hidden = !showEditor;
+  if (!showEditor) renderMenuTypesList();
+}
+
+function menuTypePreviewLines(type) {
+  const lines = [];
+  const jours = normalizeDays(type.jours);
+  for (let i = 0; i < 7; i += 1) {
+    SLOTS.forEach((slot) => {
+      const s = jours[i][slot.id];
+      const parts = [];
+      CATEGORY_ORDER.forEach((cat) => {
+        const id = s[CATEGORIES[cat].mealField];
+        if (!id) return;
+        const item = findItem(cat, id);
+        parts.push(item ? item.nom : '⚠️ élément supprimé');
+      });
+      if (!parts.length) return;
+      lines.push('Jour ' + (i + 1) + ' — ' + slot.label + ' : ' + esc(parts.join(' + ')) + ' · ' + s.personnes + ' pers.');
+    });
+  }
+  return lines;
+}
+
+function renderMenuTypesList() {
+  const cards = $('#menutypes-cards');
+  if (!cards) return;
+
+  if (!menuTypes.length) {
+    cards.innerHTML = `
+      <div class="empty">
+        <span class="empty-emoji" aria-hidden="true">📋</span>
+        <p><strong>Aucun menu type enregistré</strong></p>
+        <p class="hint">Crée un modèle avec « ＋ Créer un menu type », ou enregistre la semaine affichée depuis l\u2019onglet Planning (« 💾 Enregistrer comme menu type »).</p>
+      </div>`;
+    return;
+  }
+
+  cards.innerHTML = menuTypes.map((type) => {
+    const lines = menuTypePreviewLines(type);
+    const meals = countMenuTypeMeals(type);
+    return `
+      <article class="card mt-card" data-id="${esc(type.id)}">
+        <div class="card-head">
+          <div>
+            <h3>${esc(type.nom)}</h3>
+            <p class="meta">📅 7 jours · ${meals} repas · modifié le ${esc(stampLabel(type.modifieLe))}</p>
+          </div>
+        </div>
+        ${lines.length ? `<ul class="mt-preview">${lines.map((l) => `<li>${l}</li>`).join('')}</ul>` : '<p class="hint">Modèle vide (aucun repas).</p>'}
+        <div class="card-actions">
+          <button class="btn small primary" type="button" data-action="import" data-id="${esc(type.id)}">📥 Importer dans le planning</button>
+          <button class="btn small" type="button" data-action="edit" data-id="${esc(type.id)}">✏️ Modifier</button>
+          <button class="btn small" type="button" data-action="duplicate" data-id="${esc(type.id)}">⧉ Dupliquer</button>
+          <button class="btn small danger" type="button" data-action="delete" data-id="${esc(type.id)}">🗑 Supprimer</button>
+        </div>
+      </article>`;
+  }).join('');
+}
+
+function onMenuTypesClick(event) {
+  const btn = event.target.closest('button[data-action]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const action = btn.dataset.action;
+  if (action === 'import') openImportMenuTypeModal(id);
+  else if (action === 'edit') openMenuTypeEditor(id);
+  else if (action === 'duplicate') duplicateMenuType(id);
+  else if (action === 'delete') deleteMenuType(id);
+}
+
+/* ---------- Menus types : éditeur (Jour 1 → Jour 7) ---------- */
+
+function openMenuTypeEditor(id) {
+  editingMenuTypeId = id || null;
+  const type = editingMenuTypeId ? findMenuTypeById(editingMenuTypeId) : null;
+  menuTypesView = 'editor';
+  $('#mt-editor-title').textContent = type ? '✏️ Modifier le menu type' : '＋ Nouveau menu type';
+  $('#mt-editor-name').value = type ? type.nom : '';
+  $('#mt-editor-days').innerHTML = renderMenuTypeDaysHTML(type ? type.jours : emptyDays());
+  hideInlineMsg($('#mt-editor-msg'));
+  renderMenuTypes();
+  updateTemplateSummaries();
+  window.scrollTo(0, 0);
+}
+
+function closeMenuTypeEditor() {
+  menuTypesView = 'list';
+  editingMenuTypeId = null;
+  hideInlineMsg($('#mt-editor-msg'));
+  renderMenuTypes();
+}
+
+function renderMenuTypeDaysHTML(rawJours) {
+  const jours = normalizeDays(rawJours);
+  return jours.map((dayData, index) => {
+    const slotsHtml = SLOTS.map((slot) => {
+      const s = dayData[slot.id];
+      const selects = CATEGORY_ORDER.map((cat) => {
+        const c = CATEGORIES[cat];
+        const cls = 'select' + (cat === 'plats' ? ' sel-plat' : '');
+        const options = optionsHTML(state[cat], s[c.mealField] || '', c.optionLabel);
+        return `<select class="${cls}" data-field="${c.mealField}" aria-label="${esc(c.title)} (jour ${index + 1}, ${esc(slot.label.toLowerCase())})">${options}</select>`;
+      }).join('');
+      return `
+        <div class="mt-slot" data-slot="${slot.id}">
+          <div class="meal-tag ${slot.id}">${slot.label}</div>
+          <div class="mt-slot-fields">
+            ${selects}
+            <div class="stepper" title="Nombre de personnes">
+              <button type="button" class="step" data-step="-1" aria-label="Une personne de moins">−</button>
+              <input type="number" class="step-input" data-field="personnes" min="1" max="50" step="1" inputmode="numeric" aria-label="Nombre de personnes" value="${s.personnes}">
+              <button type="button" class="step" data-step="1" aria-label="Une personne de plus">+</button>
+              <span class="step-unit">pers.</span>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+    return `
+      <details class="mt-day" data-day="${index}">
+        <summary><span>Jour ${index + 1}</span><span class="hint mt-count">vide</span></summary>
+        <div class="mt-day-body">${slotsHtml}</div>
+      </details>`;
+  }).join('');
+}
+
+/* Lit le formulaire de l'éditeur → 7 jours normalisés */
+function readTemplateDays() {
+  const jours = [];
+  $$('#mt-editor-days .mt-day').forEach((dayEl) => {
+    const day = { midi: normalizeMenuTypeSlot(null), soir: normalizeMenuTypeSlot(null) };
+    SLOTS.forEach((slot) => {
+      const slotEl = dayEl.querySelector('.mt-slot[data-slot="' + slot.id + '"]');
+      if (!slotEl) return;
+      const valueOf = (field) => {
+        const el = slotEl.querySelector('select[data-field="' + field + '"]');
+        return el ? el.value : '';
+      };
+      const personsEl = slotEl.querySelector('.step-input');
+      day[slot.id] = {
+        platId: valueOf('platId'),
+        feculentId: valueOf('feculentId'),
+        legumeId: valueOf('legumeId'),
+        personnes: clampPersons(personsEl ? personsEl.value : DEFAULT_PERSONS),
+      };
+    });
+    jours.push(day);
+  });
+  return normalizeDays(jours);
+}
+
+function updateTemplateSummaries() {
+  const jours = readTemplateDays();
+  $$('#mt-editor-days .mt-day').forEach((dayEl, index) => {
+    const countEl = dayEl.querySelector('.mt-count');
+    if (!countEl) return;
+    let n = 0;
+    SLOTS.forEach((slot) => {
+      const s = jours[index] ? jours[index][slot.id] : null;
+      if (s && (s.platId || s.feculentId || s.legumeId)) n += 1;
+    });
+    countEl.textContent = n ? n + ' repas' : 'vide';
+  });
+}
+
+function onEditorStepperClick(event) {
+  const btn = event.target.closest('button[data-step]');
+  if (!btn) return;
+  const slotEl = btn.closest('.mt-slot');
+  if (!slotEl) return;
+  const input = slotEl.querySelector('.step-input');
+  if (!input) return;
+  input.value = clampPersons((Number(input.value) || DEFAULT_PERSONS) + Number(btn.dataset.step));
+  updateTemplateSummaries();
+}
+
+function onEditorSaveMenuType() {
+  const jours = readTemplateDays();
+  const nom = $('#mt-editor-name').value.trim();
+  openSaveMenuTypeModal(jours, { presetName: nom, presetId: editingMenuTypeId });
+}
+
+/* ---------- Menus types : modale « Enregistrer un menu type » ---------- */
+
+function openSaveMenuTypeModal(jours, options) {
+  const opts = options || {};
+  pendingSaveJours = normalizeDays(jours);
+  hideInlineMsg($('#mt-save-msg'));
+  $('#mt-save-name').value = opts.presetName || '';
+
+  const select = $('#mt-save-target');
+  if (menuTypes.length) {
+    select.innerHTML = menuTypes
+      .map((t) => `<option value="${esc(t.id)}">${esc(t.nom)} — ${esc(stampLabel(t.modifieLe))}</option>`)
+      .join('');
+    select.value = opts.presetId && findMenuTypeById(opts.presetId) ? opts.presetId : menuTypes[0].id;
+  } else {
+    select.innerHTML = '<option value="">(aucun menu type enregistré)</option>';
+  }
+  $('#mt-save-overwrite').disabled = !menuTypes.length;
+
+  $('#mt-modal').hidden = false;
+  document.body.classList.add('modal-open');
+  setTimeout(() => $('#mt-save-name').focus(), 30);
+}
+
+function closeSaveMenuTypeModal() {
+  $('#mt-modal').hidden = true;
+  document.body.classList.remove('modal-open');
+  pendingSaveJours = null;
+}
+
+function finishSaveMenuType(result) {
+  const item = result && result.item;
+  closeSaveMenuTypeModal();
+  editingMenuTypeId = null;
+  menuTypesView = 'list';
+  renderMenuTypes();
+  if (!item) return;
+  const text = result.created
+    ? `✅ Menu type « ${item.nom} » créé.`
+    : `✅ Menu type « ${item.nom} » mis à jour.`;
+  setInlineMsg($('#menutypes-msg'), 'ok', text);
+  showToast(result.created ? `Menu type « ${item.nom} » créé ✅` : `Menu type « ${item.nom} » mis à jour ✅`);
+}
+
+/*
+  mode 'create'    : nouveau nom → création ; si le nom (normalisé) existe déjà → confirmation puis écrasement de CELUI-LÀ (par son id)
+  mode 'overwrite' : écrasement du modèle choisi dans la liste (toujours par son id)
+*/
+function saveMenuTypeFromModal(mode) {
+  const msgEl = $('#mt-save-msg');
+  if (!Array.isArray(pendingSaveJours)) {
+    setInlineMsg(msgEl, 'error', 'Aucune semaine à enregistrer.');
+    return;
+  }
+
+  if (mode === 'overwrite') {
+    const target = findMenuTypeById($('#mt-save-target').value);
+    if (!target) {
+      setInlineMsg(msgEl, 'error', 'Choisis un menu type dans la liste.');
+      return;
+    }
+    const ok = window.confirm(`Remplacer le menu type « ${target.nom} » ?\n\nSon contenu sera écrasé par la semaine en cours d\u2019enregistrement.`);
+    if (!ok) return;
+    finishSaveMenuType(upsertMenuType({ id: target.id, jours: pendingSaveJours }));
+    return;
+  }
+
+  const nom = $('#mt-save-name').value.trim();
+  if (!nom) {
+    setInlineMsg(msgEl, 'error', 'Saisis un nom pour le nouveau menu type.');
+    $('#mt-save-name').focus();
+    return;
+  }
+  const existing = findMenuTypeByName(nom);
+  if (existing) {
+    const ok = window.confirm(`Un menu type s\u2019appelle déjà « ${existing.nom} ».\n\nL\u2019écraser par la semaine en cours d\u2019enregistrement ?`);
+    if (!ok) {
+      setInlineMsg(msgEl, 'info', 'Rien n\u2019a été enregistré : choisis un autre nom, ou écrase-le explicitement dans la liste ci-dessus.');
+      return;
+    }
+    finishSaveMenuType(upsertMenuType({ id: existing.id, jours: pendingSaveJours }));
+    return;
+  }
+  finishSaveMenuType(upsertMenuType({ id: null, nom: nom, jours: pendingSaveJours }));
+}
+
+/* ---------- Menus types : import dans le planning ---------- */
+
+function openImportMenuTypeModal(id) {
+  const type = findMenuTypeById(id);
+  if (!type) return;
+  pendingImportTypeId = id;
+  const start = viewStart;
+  const end = addDays(start, DAYS_IN_VIEW - 1);
+  $('#mt-import-info').textContent = `Modèle « ${type.nom} » (${countMenuTypeMeals(type)} repas) — appliqué aux 7 jours affichés : du ${shortDate(start)} au ${shortDate(end)}.`;
+  $$('input[name="mt-import-mode"]').forEach((input) => { input.checked = input.value === 'fill'; });
+  hideInlineMsg($('#mt-import-msg'));
+  $('#mt-import-modal').hidden = false;
+  document.body.classList.add('modal-open');
+}
+
+function closeImportMenuTypeModal() {
+  $('#mt-import-modal').hidden = true;
+  document.body.classList.remove('modal-open');
+  pendingImportTypeId = null;
+}
+
+function confirmImportMenuType() {
+  const type = findMenuTypeById(pendingImportTypeId);
+  if (!type) return;
+  const checked = document.querySelector('input[name="mt-import-mode"]:checked');
+  const mode = checked && checked.value === 'replace' ? 'replace' : 'fill';
+  const start = viewStart;
+  const end = addDays(start, DAYS_IN_VIEW - 1);
+
+  if (mode === 'replace') {
+    const ok = window.confirm(`Remplacer tous les repas des 7 jours affichés (${shortDate(start)} → ${shortDate(end)}) par le modèle « ${type.nom} » ?`);
+    if (!ok) return;
+  }
+
+  closeImportMenuTypeModal();
+  const res = applyMenuType(type, mode);
+
+  const parts = [];
+  if (res.written) parts.push(`${res.written} repas importé${res.written > 1 ? 's' : ''}`);
+  if (res.removed) parts.push(`${res.removed} ancien${res.removed > 1 ? 's' : ''} repas retiré${res.removed > 1 ? 's' : ''}`);
+  if (res.skippedFilled) parts.push(`${res.skippedFilled} créneau${res.skippedFilled > 1 ? 'x' : ''} déjà rempli${res.skippedFilled > 1 ? 's' : ''} conservé${res.skippedFilled > 1 ? 's' : ''}`);
+  if (res.missing.length) parts.push(`⚠️ ${res.missing.length} référence${res.missing.length > 1 ? 's' : ''} introuvable${res.missing.length > 1 ? 's' : ''} ignorée${res.missing.length > 1 ? 's' : ''}`);
+
+  const text = parts.length ? parts.join(' · ') : 'Aucun repas à importer (modèle vide ou créneaux déjà remplis).';
+  const kind = res.missing.length ? 'error' : (res.written ? 'ok' : 'info');
+  setInlineMsg($('#menutypes-msg'), kind, `Import du menu type « ${type.nom} » sur les 7 jours du ${shortDate(start)} au ${shortDate(end)} : ${text}.`);
+  showToast(res.written ? `Menu type importé : ${res.written} repas ✅` : 'Aucun repas importé');
+  if (res.written) showTab('planning');
 }
 
 
