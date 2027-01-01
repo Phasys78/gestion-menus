@@ -45,9 +45,23 @@ const PLURALS = {
   pincee: 'pincées',
 };
 
-const AISLES = ['Fruits et légumes', 'Boucherie', 'Poissonnerie', 'Crémerie', 'Boulangerie', 'Épicerie salée', 'Épicerie sucrée', 'Surgelés', 'Boissons', 'Entretien / Droguerie', 'Autres'];
+/* Rayons de base (migrés dans state.aisles ; la liste réellement utilisée est aislesList()) */
+const DEFAULT_AISLES = ['Fruits et légumes', 'Boucherie', 'Poissonnerie', 'Crémerie', 'Boulangerie', 'Épicerie salée', 'Épicerie sucrée', 'Surgelés', 'Boissons', 'Entretien / Droguerie', 'Autres'];
 
 const CATEGORIES = {
+  entrees: {
+    key: 'entrees',
+    title: 'Entrées',
+    short: 'Entrées',
+    emoji: '🥗',
+    mealField: 'entreeId',
+    optionLabel: '— Entrée —',
+    newTitle: 'Nouvelle entrée',
+    editTitle: 'Modifier l\u2019entrée',
+    addLabel: 'Ajouter une entrée',
+    namePlaceholder: 'Ex. Salade de tomates',
+    categoryLabel: 'Entrée',
+  },
   plats: {
     key: 'plats',
     title: 'Plats principaux',
@@ -89,7 +103,8 @@ const CATEGORIES = {
   },
 };
 
-const CATEGORY_ORDER = ['plats', 'feculents', 'legumes'];
+/* Ordre du repas : Entrée → Plat → Féculent → Légume */
+const CATEGORY_ORDER = ['entrees', 'plats', 'feculents', 'legumes'];
 
 const SLOTS = [
   { id: 'midi', label: 'Midi' },
@@ -102,7 +117,9 @@ const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet'
 const MIN_PERSONS = 1;
 const MAX_PERSONS = 50;
 const DEFAULT_PERSONS = 4;
-const DAYS_IN_VIEW = 7;
+const DEFAULT_DAYS_TO_SHOW = 7;
+const MIN_DAYS_TO_SHOW = 1;
+const MAX_DAYS_TO_SHOW = 31;
 
 /* Mots-clés utilisés lors de la migration V1 -> V2 : un ancien « accompagnement »
    dont le nom en contient un est rangé dans Légumes, sinon dans Féculents. */
@@ -174,6 +191,24 @@ function clampDuration(value, fallback = 60) {
   return Math.min(600, Math.max(5, n));
 }
 
+function clampDays(value, fallback = DEFAULT_DAYS_TO_SHOW) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(MAX_DAYS_TO_SHOW, Math.max(MIN_DAYS_TO_SHOW, n));
+}
+
+/* Nombre de jours de la période affichée (Options → « Nombre de jours à afficher ») */
+function daysToShow() {
+  const raw = state && state.options ? state.options.daysToShow : DEFAULT_DAYS_TO_SHOW;
+  return clampDays(raw, DEFAULT_DAYS_TO_SHOW);
+}
+
+/* Un repas « existe » dès qu'au moins une catégorie (entrée, plat, féculent, légume) est renseignée */
+function mealHasContent(meal) {
+  if (!meal) return false;
+  return CATEGORY_ORDER.some((cat) => !!meal[CATEGORIES[cat].mealField]);
+}
+
 /* ---------- Dates ---------- */
 
 function pad2(n) { return String(n).padStart(2, '0'); }
@@ -212,9 +247,9 @@ function dayLabel(date) {
   return capitalize(`${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`);
 }
 
-/* « du lundi 28 décembre 2026 au dimanche 3 janvier 2027 » (7 jours à partir de start) */
+/* « du lundi 28 décembre 2026 au dimanche 3 janvier 2027 » (X jours à partir de start) */
 function rangeLabel(start) {
-  const end = addDays(start, DAYS_IN_VIEW - 1);
+  const end = addDays(start, daysToShow() - 1);
   const first = `${WEEKDAYS[start.getDay()]} ${start.getDate()}`;
   const last = `${WEEKDAYS[end.getDay()]} ${end.getDate()}`;
   if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
@@ -303,6 +338,7 @@ let pendingImportTypeId = null;  /* modèle à importer */
 function defaultOptions() {
   return {
     startDate: defaultStartDate(),
+    daysToShow: DEFAULT_DAYS_TO_SHOW,
     midi: { start: '12:30', duration: 60 },
     soir: { start: '19:30', duration: 60 },
     google: { clientId: '', calendarId: 'primary' },
@@ -433,7 +469,43 @@ function seedLegumes() {
   ];
 }
 
+function seedEntrees() {
+  return [
+    {
+      id: 'e-tomates',
+      nom: 'Salade de tomates',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Tomates', quantite: 4, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Oignon rouge', quantite: 1, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Huile d\u2019olive', quantite: 2, unite: 'c. à soupe', rayon: 'Épicerie salée' },
+      ],
+    },
+    {
+      id: 'e-oeufs',
+      nom: 'Œufs mayonnaise',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Œuf', quantite: 4, unite: 'pièce', rayon: 'Crémerie' },
+        { nom: 'Mayonnaise', quantite: 4, unite: 'c. à soupe', rayon: 'Épicerie salée' },
+      ],
+    },
+    {
+      id: 'e-soupe',
+      nom: 'Soupe de légumes',
+      personnes: 4,
+      ingredients: [
+        { nom: 'Poireau', quantite: 2, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Carottes', quantite: 3, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Pommes de terre', quantite: 2, unite: 'pièce', rayon: 'Fruits et légumes' },
+        { nom: 'Bouillon de volaille', quantite: 1, unite: 'cube', rayon: 'Épicerie salée' },
+      ],
+    },
+  ];
+}
+
 function seedItemsFor(category) {
+  if (category === 'entrees') return seedEntrees();
   if (category === 'plats') return seedPlats();
   if (category === 'feculents') return seedFeculents();
   return seedLegumes();
@@ -452,12 +524,14 @@ function seedState() {
   };
   return {
     version: 2,
+    entrees: seedEntrees(),
     plats: seedPlats(),
     feculents: seedFeculents(),
     legumes: seedLegumes(),
     meals: meals,
     courses: { coches: {}, manuels: [] },
     options: defaultOptions(),
+    aisles: normalizeAisles(null),
   };
 }
 
@@ -488,6 +562,7 @@ function normalizeOptions(raw) {
   if (!raw || typeof raw !== 'object') return base;
   const out = {
     startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.startDate || '')) ? String(raw.startDate) : base.startDate,
+    daysToShow: clampDays(raw.daysToShow, base.daysToShow),
     midi: { start: base.midi.start, duration: base.midi.duration },
     soir: { start: base.soir.start, duration: base.soir.duration },
     google: { clientId: '', calendarId: 'primary' },
@@ -531,13 +606,14 @@ function normalizeMeals(raw) {
     const meal = raw[key];
     if (!meal || typeof meal !== 'object') return;
     const clean = {
+      entreeId: String(meal.entreeId || ''),
       platId: String(meal.platId || ''),
       feculentId: String(meal.feculentId || ''),
       legumeId: String(meal.legumeId || ''),
       personnes: clampPersons(meal.personnes),
       updatedAt: Number(meal.updatedAt) || Date.now(),
     };
-    if (!clean.platId && !clean.feculentId && !clean.legumeId) return;
+    if (!mealHasContent(clean)) return;
     out[`${m[1]}_${m[2]}`] = clean;
   });
   return out;
@@ -568,14 +644,15 @@ function normalizeCourses(raw) {
 function normalizeState(raw) {
   const out = {
     version: 2,
+    entrees: [],
     plats: [],
     feculents: [],
     legumes: [],
     meals: {},
     courses: { coches: {}, manuels: [] },
     options: defaultOptions(),
+    aisles: normalizeAisles(null),
     googleSync: { lastSyncAt: 0, lastRange: '' },
-    flags: { presetOffered: false },
   };
   if (!raw || typeof raw !== 'object') return out;
   CATEGORY_ORDER.forEach((cat) => {
@@ -584,15 +661,13 @@ function normalizeState(raw) {
   out.meals = normalizeMeals(raw.meals);
   out.courses = normalizeCourses(raw.courses);
   out.options = normalizeOptions(raw.options);
+  out.aisles = normalizeAisles(raw.aisles);
   if (raw.googleSync && typeof raw.googleSync === 'object') {
     const t = Number(raw.googleSync.lastSyncAt);
     out.googleSync = {
       lastSyncAt: Number.isFinite(t) ? t : 0,
       lastRange: String(raw.googleSync.lastRange || ''),
     };
-  }
-  if (raw.flags && typeof raw.flags === 'object') {
-    out.flags = { presetOffered: !!raw.flags.presetOffered };
   }
   return out;
 }
@@ -726,11 +801,13 @@ function getMeal(dateStr, slotId) {
 /*
   Enregistre un repas pour une date + un créneau.
   Un seul enregistrement par clé : la nouvelle valeur remplace l'ancienne.
-  Si les 3 catégories sont vides, l'enregistrement est supprimé.
+  Si toutes les catégories (entrée, plat, féculent, légume) sont vides,
+  l'enregistrement est supprimé.
 */
 function setMeal(dateStr, slotId, patch) {
   const key = mealKey(dateStr, slotId);
   const current = state.meals[key] || {
+    entreeId: '',
     platId: '',
     feculentId: '',
     legumeId: '',
@@ -738,7 +815,7 @@ function setMeal(dateStr, slotId, patch) {
     updatedAt: 0,
   };
   const next = Object.assign({}, current, patch, { updatedAt: Date.now() });
-  if (!next.platId && !next.feculentId && !next.legumeId) {
+  if (!mealHasContent(next)) {
     delete state.meals[key];
   } else {
     state.meals[key] = next;
@@ -753,7 +830,7 @@ function removeItemFromMeals(category, id) {
     if (meal[field] !== id) return;
     meal[field] = '';
     meal.updatedAt = Date.now();
-    if (!meal.platId && !meal.feculentId && !meal.legumeId) delete state.meals[key];
+    if (!mealHasContent(meal)) delete state.meals[key];
   });
 }
 
@@ -776,22 +853,23 @@ function moveItem(id, fromCat, toCat) {
   });
 }
 
-/* ---------- Plage affichée (7 jours à partir de viewStart) ---------- */
+/* ---------- Plage affichée (X jours à partir de viewStart, X = options.daysToShow) ---------- */
 
 function viewDates() {
   const days = [];
-  for (let i = 0; i < DAYS_IN_VIEW; i += 1) days.push(addDays(viewStart, i));
+  const total = daysToShow();
+  for (let i = 0; i < total; i += 1) days.push(addDays(viewStart, i));
   return days;
 }
 
 function isInView(dateStr) {
   const first = dateKey(viewStart);
-  const last = dateKey(addDays(viewStart, DAYS_IN_VIEW - 1));
+  const last = dateKey(addDays(viewStart, daysToShow() - 1));
   return dateStr >= first && dateStr <= last;
 }
 
 function viewRangeShort() {
-  return `${shortDate(viewStart)} → ${shortDate(addDays(viewStart, DAYS_IN_VIEW - 1))}`;
+  return `${shortDate(viewStart)} → ${shortDate(addDays(viewStart, daysToShow() - 1))}`;
 }
 
 /* ---------- Interface : utilitaires ---------- */
@@ -834,6 +912,7 @@ function renderAll() {
   renderCourses();
   renderHistory();
   renderOptions();
+  renderAislesManager();
   renderMenuTypes();
 }
 
@@ -861,6 +940,7 @@ function renderCatalogue() {
   $('#count-plats').textContent = String(state.plats.length);
   $('#count-feculents').textContent = String(state.feculents.length);
   $('#count-legumes').textContent = String(state.legumes.length);
+  $('#count-entrees').textContent = String(state.entrees.length);
   $$('#catalogue-switch .seg').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.cat === activeCategory);
   });
@@ -967,7 +1047,7 @@ function addIngredientRow(ing) {
     <input type="text" class="ing-name" placeholder="Ingrédient (ex. tomates)" list="ingredients-list" autocomplete="off" aria-label="Nom de l'ingrédient" value="${esc(data.nom || '')}">
     <input type="number" class="ing-qty" placeholder="Qté" min="0" step="any" inputmode="decimal" aria-label="Quantité" value="${hasQty ? esc(String(data.quantite)) : ''}">
     <input type="text" class="ing-unit" placeholder="Unité (g, ml, pièce…)" list="units-list" autocomplete="off" aria-label="Unité" value="${esc(data.unite || '')}">
-    <input type="text" class="ing-aisle" placeholder="Rayon (optionnel)" list="aisles-list" autocomplete="off" aria-label="Rayon du magasin" value="${esc(data.rayon || '')}">
+    ${comboHTML({ field: 'rayon', value: data.rayon || '', placeholder: 'Rayon (optionnel)', source: 'aisles', freeText: true, label: 'Rayon du magasin' })}
     <button type="button" class="btn small danger" data-remove-row aria-label="Supprimer cet ingrédient">✕</button>`;
   $('#ing-rows').appendChild(row);
   return row;
@@ -991,9 +1071,11 @@ function handleItemSubmit(event) {
       nom: row.querySelector('.ing-name').value.trim(),
       quantite: rawQty === '' ? 0 : Math.max(0, Number(rawQty) || 0),
       unite: row.querySelector('.ing-unit').value.trim(),
-      rayon: row.querySelector('.ing-aisle').value.trim(),
+      rayon: row.querySelector('.combo-value').value.trim(),
     };
   }).filter((ing) => ing.nom);
+  /* Un rayon saisi à la main rejoint la liste unique des rayons */
+  ingredients.forEach((ing) => { if (ing.rayon) ing.rayon = addAisle(ing.rayon); });
 
   if (editingItemId) {
     const item = findItem(editingCategory, editingItemId);
@@ -1021,13 +1103,274 @@ function handleItemSubmit(event) {
 
 /* ---------- Planning : affichage ---------- */
 
-function optionsHTML(items, selectedId, placeholder) {
-  const opts = [`<option value="">${esc(placeholder)}</option>`];
-  items.forEach((item) => {
-    const selected = item.id === selectedId ? ' selected' : '';
-    opts.push(`<option value="${esc(item.id)}"${selected}>${esc(item.nom)}</option>`);
+/* ---------- V4 : combobox « recherchable » (remplace les <select> natifs) ---------- */
+
+/* Éléments d'une catégorie triés par nom (casse et accents ignorés) */
+function sortedItems(category) {
+  return (state[category] || [])
+    .slice()
+    .sort((a, b) => a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' }));
+}
+
+/*
+  Markup d'un combobox.
+  options : { field, value, placeholder, source, freeText, label }
+  - source : 'cat:plats' (catalogue) ou 'aisles' (rayons du magasin)
+  - value  : identifiant de l'élément sélectionné (catalogue) ou libellé du rayon
+  La liste est remplie à l'ouverture par comboRenderList() ; la valeur courante est
+  portée par l'input caché .combo-value (qui émet un événement « change »).
+*/
+function comboHTML(options) {
+  const opts = options || {};
+  const items = comboSourceItems(opts.source);
+  const selectedId = String(opts.value == null ? '' : opts.value);
+  const selected = selectedId ? items.find((it) => it.id === selectedId) : null;
+  const text = selected ? selected.nom : (opts.freeText ? selectedId : '');
+  return `
+    <div class="combo" data-combo data-source="${esc(opts.source || '')}" data-free="${opts.freeText ? '1' : '0'}">
+      <input type="text" class="combo-input" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="${esc(opts.label || opts.placeholder || '')}" placeholder="${esc(opts.placeholder || '')}" autocomplete="off" spellcheck="false" value="${esc(text)}">
+      <button type="button" class="combo-clear" aria-label="Effacer la sélection" title="Effacer" tabindex="-1">✕</button>
+      <input type="hidden" class="combo-value" data-field="${esc(opts.field || '')}" value="${esc(selectedId)}">
+      <ul class="combo-list" role="listbox" hidden></ul>
+    </div>`;
+}
+
+/* Liste source d'un combobox */
+function comboSourceItems(source) {
+  const src = String(source || '');
+  if (src === 'aisles') return aislesList().map((name) => ({ id: name, nom: name }));
+  if (src.indexOf('cat:') === 0) return sortedItems(src.slice(4));
+  return [];
+}
+
+function comboItems(comboEl) {
+  return comboSourceItems(comboEl ? comboEl.dataset.source : '');
+}
+
+let comboOpenEl = null;
+
+function comboClose(comboEl) {
+  if (!comboEl) return;
+  const list = comboEl.querySelector('.combo-list');
+  if (list) {
+    list.hidden = true;
+    list.innerHTML = '';
+  }
+  const input = comboEl.querySelector('.combo-input');
+  if (input) input.setAttribute('aria-expanded', 'false');
+  if (comboOpenEl === comboEl) comboOpenEl = null;
+}
+
+function comboCloseAll() {
+  $$('.combo').forEach((comboEl) => {
+    const list = comboEl.querySelector('.combo-list');
+    if (list) {
+      list.hidden = true;
+      list.innerHTML = '';
+    }
+    const input = comboEl.querySelector('.combo-input');
+    if (input) input.setAttribute('aria-expanded', 'false');
   });
-  return opts.join('');
+  comboOpenEl = null;
+}
+
+function comboRenderList(comboEl, query) {
+  if (!comboEl) return;
+  comboCloseAll();
+  const list = comboEl.querySelector('.combo-list');
+  const input = comboEl.querySelector('.combo-input');
+  const hidden = comboEl.querySelector('.combo-value');
+  const freeText = comboEl.dataset.free === '1';
+  const all = comboItems(comboEl);
+  const raw = String(query == null ? '' : query);
+  const q = normalizeText(raw);
+  const typed = raw.trim();
+  const exact = all.find((it) => normalizeText(it.nom) === q);
+  const canCreate = freeText && !!typed && !exact;
+
+  let shown = all;
+  if (q) {
+    shown = all
+      .filter((it) => normalizeText(it.nom).indexOf(q) !== -1)
+      .sort((a, b) => {
+        const an = normalizeText(a.nom);
+        const bn = normalizeText(b.nom);
+        const ap = an.indexOf(q) === 0 ? 0 : 1;
+        const bp = bn.indexOf(q) === 0 ? 0 : 1;
+        return ap - bp || a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' });
+      });
+  }
+
+  const current = hidden ? hidden.value : '';
+  const rows = shown.map((it) => `<li class="combo-opt${it.id === current ? ' selected' : ''}" role="option" data-id="${esc(it.id)}" data-nom="${esc(it.nom)}">${esc(it.nom)}</li>`);
+
+  if (canCreate) {
+    rows.unshift(`<li class="combo-opt combo-create" role="option" data-create="1" data-nom="${esc(typed)}">＋ Utiliser « ${esc(typed)} »</li>`);
+  }
+  if (!rows.length) {
+    rows.push(`<li class="combo-empty">${all.length ? 'Aucun résultat' : 'Aucun élément dans le catalogue'}</li>`);
+  }
+
+  list.innerHTML = rows.join('');
+  list.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+  comboOpenEl = comboEl;
+}
+
+function comboOpen(comboEl) {
+  if (!comboEl) return;
+  const list = comboEl.querySelector('.combo-list');
+  if (comboOpenEl === comboEl && list && !list.hidden) return;
+  comboRenderList(comboEl, '');
+}
+
+/* Événements délégués : un seul jeu d'écouteurs pour tous les combobox de la page */
+function bindComboEvents() {
+  document.addEventListener('focusin', (event) => {
+    const input = event.target && event.target.closest ? event.target.closest('.combo-input') : null;
+    if (input) comboOpen(input.closest('.combo'));
+  });
+
+  document.addEventListener('input', (event) => {
+    const input = event.target && event.target.closest ? event.target.closest('.combo-input') : null;
+    if (!input) return;
+    const comboEl = input.closest('.combo');
+    comboEl.dataset.dirty = '1';
+    comboRenderList(comboEl, input.value);
+  });
+
+  document.addEventListener('pointerdown', (event) => {
+    const opt = event.target && event.target.closest ? event.target.closest('.combo-opt') : null;
+    if (!opt) return;
+    event.preventDefault();
+    comboPickOption(opt.closest('.combo'), opt);
+  });
+
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const clear = target.closest('.combo-clear');
+    if (clear) {
+      event.preventDefault();
+      const comboEl = clear.closest('.combo');
+      const input = comboEl.querySelector('.combo-input');
+      const hidden = comboEl.querySelector('.combo-value');
+      const changed = hidden.value !== '';
+      input.value = '';
+      hidden.value = '';
+      delete comboEl.dataset.dirty;
+      comboClose(comboEl);
+      if (changed) hidden.dispatchEvent(new Event('change', { bubbles: true }));
+      if (document.body.contains(input)) {
+        input.focus();
+        comboOpen(comboEl);
+      }
+      return;
+    }
+    if (!target.closest('.combo')) comboCloseAll();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    const input = event.target && event.target.closest ? event.target.closest('.combo-input') : null;
+    if (!input) return;
+    const comboEl = input.closest('.combo');
+    const list = comboEl.querySelector('.combo-list');
+    const isOpen = list && !list.hidden;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!isOpen) comboRenderList(comboEl, input.value);
+      comboMoveActive(comboEl, event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Enter') {
+      if (!isOpen) return;
+      const options = $$('.combo-opt', list);
+      if (!options.length) return;
+      event.preventDefault();
+      comboPickOption(comboEl, list.querySelector('.combo-opt.active') || options[0]);
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (!isOpen) return;
+      event.preventDefault();
+      comboRevert(comboEl);
+      comboClose(comboEl);
+      return;
+    }
+    if (event.key === 'Tab' && isOpen) {
+      if (comboEl.dataset.dirty === '1') comboRevert(comboEl);
+      comboClose(comboEl);
+    }
+  });
+
+  document.addEventListener('focusout', (event) => {
+    const input = event.target && event.target.closest ? event.target.closest('.combo-input') : null;
+    if (!input) return;
+    const comboEl = input.closest('.combo');
+    if (comboEl.dataset.dirty === '1') comboRevert(comboEl);
+    comboClose(comboEl);
+  });
+}
+
+/* Valide une sélection : texte affiché, valeur cachée, liste fermée */
+function comboCommit(comboEl, id, nom) {
+  if (!comboEl) return;
+  const input = comboEl.querySelector('.combo-input');
+  const hidden = comboEl.querySelector('.combo-value');
+  const nextId = String(id == null ? '' : id);
+  input.value = nom == null ? '' : String(nom);
+  const changed = hidden.value !== nextId;
+  hidden.value = nextId;
+  delete comboEl.dataset.dirty;
+  comboClose(comboEl);
+  if (changed) hidden.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+/*
+  Saisie abandonnée : on revient à la sélection enregistrée.
+  Pour un combobox « texte libre » (rayons), le texte tapé EST la valeur → on le valide.
+*/
+function comboRevert(comboEl) {
+  if (!comboEl) return;
+  const input = comboEl.querySelector('.combo-input');
+  const hidden = comboEl.querySelector('.combo-value');
+  delete comboEl.dataset.dirty;
+  if (comboEl.dataset.free === '1') {
+    const text = input.value.trim();
+    input.value = text;
+    const changed = hidden.value !== text;
+    hidden.value = text;
+    if (changed) hidden.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  const item = comboItems(comboEl).find((it) => it.id === hidden.value);
+  input.value = item ? item.nom : '';
+}
+
+function comboMoveActive(comboEl, step) {
+  const list = comboEl.querySelector('.combo-list');
+  const options = $$('.combo-opt', list);
+  if (!options.length) return;
+  let index = options.findIndex((el) => el.classList.contains('active'));
+  index = index === -1
+    ? (step > 0 ? 0 : options.length - 1)
+    : (index + step + options.length) % options.length;
+  options.forEach((el) => el.classList.remove('active'));
+  const active = options[index];
+  active.classList.add('active');
+  const listRect = list.getBoundingClientRect();
+  const rect = active.getBoundingClientRect();
+  if (rect.top < listRect.top) list.scrollTop -= (listRect.top - rect.top) + 4;
+  else if (rect.bottom > listRect.bottom) list.scrollTop += (rect.bottom - listRect.bottom) + 4;
+}
+
+function comboPickOption(comboEl, optEl) {
+  if (!comboEl || !optEl) return;
+  if (optEl.dataset.create === '1') {
+    comboCommit(comboEl, optEl.dataset.nom, optEl.dataset.nom);
+    return;
+  }
+  comboCommit(comboEl, optEl.dataset.id, optEl.dataset.nom);
 }
 
 function mealHTML(dateStr, slot, meal) {
@@ -1036,18 +1379,23 @@ function mealHTML(dateStr, slot, meal) {
   const personnes = m.personnes || personDrafts[key] || DEFAULT_PERSONS;
   const slotLabel = slot.label.toLowerCase();
 
-  const selects = CATEGORY_ORDER.map((cat) => {
+  const combos = CATEGORY_ORDER.map((cat) => {
     const c = CATEGORIES[cat];
-    const cls = 'select' + (cat === 'plats' ? ' sel-plat' : '');
-    const options = optionsHTML(state[cat], m[c.mealField] || '', c.optionLabel);
-    return `<select class="${cls}" data-field="${c.mealField}" aria-label="${esc(c.title)} (${esc(slotLabel)})">${options}</select>`;
+    return comboHTML({
+      field: c.mealField,
+      value: m[c.mealField] || '',
+      placeholder: c.optionLabel,
+      source: 'cat:' + cat,
+      freeText: false,
+      label: `${c.title} (${slotLabel})`,
+    });
   }).join('');
 
   return `
     <div class="meal" data-slot="${slot.id}">
       <div class="meal-tag ${slot.id}">${slot.label}<span class="meal-time">${esc(timeLabel(state.options[slot.id].start))}</span></div>
       <div class="meal-fields">
-        ${selects}
+        ${combos}
         <div class="stepper" title="Nombre de personnes">
           <button type="button" class="step" data-step="-1" aria-label="Une personne de moins">−</button>
           <input type="number" class="step-input" data-field="personnes" min="1" max="50" step="1" inputmode="numeric" aria-label="Nombre de personnes" value="${personnes}">
@@ -1065,7 +1413,7 @@ function countMeals(filterFn) {
     if (!m) return;
     if (filterFn && !filterFn(m[1])) return;
     const meal = state.meals[key];
-    if (meal && (meal.platId || meal.feculentId || meal.legumeId)) count += 1;
+    if (meal && mealHasContent(meal)) count += 1;
   });
   return count;
 }
@@ -1074,9 +1422,10 @@ function renderPlanning() {
   const startOption = parseDateKey(state.options.startDate);
   $('#week-label').textContent = capitalize(`Repas ${rangeLabel(viewStart)}`);
   const inView = countMeals(isInView);
+  const plannedDays = daysToShow();
   $('#week-sublabel').textContent = inView
-    ? `${inView} repas enregistré${inView > 1 ? 's' : ''} sur ces 7 jours`
-    : 'Aucun repas enregistré sur ces 7 jours';
+    ? `${inView} repas enregistré${inView > 1 ? 's' : ''} sur ces ${plannedDays} jour${plannedDays > 1 ? 's' : ''}`
+    : `Aucun repas enregistré sur ces ${plannedDays} jour${plannedDays > 1 ? 's' : ''}`;
 
   const btnStart = $('#btn-start-date');
   btnStart.textContent = `↺ Retour au ${shortDate(startOption)}`;
@@ -1097,13 +1446,13 @@ function renderPlanning() {
       </section>`;
   }).join('');
 
-  const range = `du ${shortDate(viewStart)} au ${shortDate(addDays(viewStart, DAYS_IN_VIEW - 1))}`;
+  const range = `du ${shortDate(viewStart)} au ${shortDate(addDays(viewStart, daysToShow() - 1))}`;
   const midi = state.options.midi;
   const soir = state.options.soir;
   const hours = `Midi ${timeLabel(midi.start)} (${midi.duration} min) · Soir ${timeLabel(soir.start)} (${soir.duration} min)`;
   $('#ics-info').textContent = inView
     ? `${inView} repas à exporter (${range}) · ${hours}.`
-    : `Aucun repas sur ces 7 jours (${range}) · ${hours}.`;
+    : `Aucun repas sur ces ${daysToShow()} jour${daysToShow() > 1 ? 's' : ''} (${range}) · ${hours}.`;
   $('#btn-ics').disabled = inView === 0;
 
   renderGoogleStatus();
@@ -1126,7 +1475,7 @@ function onPlanningChange(event) {
   const dateStr = dayEl.dataset.date;
   const slotId = mealEl.dataset.slot;
 
-  if (el.matches('select[data-field]')) {
+  if (el.matches('.combo-value[data-field]')) {
     const field = el.dataset.field;
     const category = CATEGORY_ORDER.find((cat) => CATEGORIES[cat].mealField === field) || 'plats';
     const existed = !!getMeal(dateStr, slotId);
@@ -1306,10 +1655,11 @@ function currentCourseEntries() {
   return computed.concat(manual);
 }
 
-function aisleRank(aisle) {
-  if (aisle === 'Autres') return 1000;
-  const index = AISLES.indexOf(aisle);
-  return index === -1 ? 500 : index;
+/* Tri des rayons : ordre alphabétique (accents/casse ignorés), « Autres » toujours en dernier */
+function compareAisles(a, b) {
+  const aLast = a === 'Autres' ? 1 : 0;
+  const bLast = b === 'Autres' ? 1 : 0;
+  return aLast - bLast || a.localeCompare(b, 'fr', { sensitivity: 'base' });
 }
 
 function groupByAisle(entries) {
@@ -1320,10 +1670,10 @@ function groupByAisle(entries) {
     groups.get(aisle).push(entry);
   });
   return Array.from(groups.entries())
-    .sort((a, b) => aisleRank(a[0]) - aisleRank(b[0]) || a[0].localeCompare(b[0], 'fr'))
+    .sort((a, b) => compareAisles(a[0], b[0]))
     .map((pair) => ({
       aisle: pair[0],
-      items: pair[1].slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr')),
+      items: pair[1].slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' })),
     }));
 }
 
@@ -1338,7 +1688,8 @@ function renderCourses() {
   $('#courses-count').textContent = `${total} article${total > 1 ? 's' : ''}`;
   $('#courses-progress').textContent = total ? `${done}/${total} acheté${done > 1 ? 's' : ''}` : '';
   $('#courses-bar-fill').style.width = total ? `${Math.round((done / total) * 100)}%` : '0%';
-  $('#courses-scope').innerHTML = `Liste calculée pour les 7 jours du <strong>${esc(viewRangeShort())}</strong> (plats + féculents + légumes).`;
+  const scopeDays = daysToShow();
+  $('#courses-scope').innerHTML = `Liste calculée pour ${scopeDays} jour${scopeDays > 1 ? 's' : ''} (${esc(viewRangeShort())}) — plats + féculents + légumes.`;
 
   const badge = $('#badge-courses');
   badge.hidden = remaining === 0;
@@ -1412,17 +1763,19 @@ function handleManualSubmit(event) {
     return;
   }
   const qtyRaw = $('#manual-qty').value;
+  const aisleValue = $('#manual-aisle-combo .combo-value').value.trim();
   state.courses.manuels.push({
     id: uid(),
     nom: nom,
     quantite: qtyRaw === '' ? 0 : Math.max(0, Number(qtyRaw) || 0),
     unite: $('#manual-unit').value.trim(),
-    rayon: $('#manual-aisle').value.trim(),
+    rayon: aisleValue ? addAisle(aisleValue) : '',
   });
   saveState();
   nameInput.value = '';
   $('#manual-qty').value = '1';
-  $('#manual-aisle').value = '';
+  $('#manual-aisle-combo .combo-input').value = '';
+  $('#manual-aisle-combo .combo-value').value = '';
   renderCourses();
   nameInput.focus();
   showToast('Article ajouté à la liste ✅');
@@ -1483,12 +1836,222 @@ function copyList() {
   }
 }
 
+/* ---------- V4 : rayons du magasin (liste unique et partagée) ---------- */
+
+/* Normalise une liste de rayons : trim, sans doublon (casse/accents ignorés), triée */
+function normalizeAisles(raw) {
+  const source = Array.isArray(raw) ? raw : DEFAULT_AISLES;
+  const seen = new Set();
+  const out = [];
+  source.forEach((value) => {
+    const name = String(value == null ? '' : value).trim();
+    if (!name) return;
+    const key = normalizeText(name);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(name);
+  });
+  return out.sort(compareAisles);
+}
+
+/*
+  Liste réellement utilisée partout (combobox des rayons, gestionnaire, liste de courses) :
+  union de state.aisles + rayons des ingrédients du catalogue + rayons des articles manuels.
+*/
+function aislesList() {
+  const seen = new Map();
+  const add = (value) => {
+    const name = String(value == null ? '' : value).trim();
+    if (!name) return;
+    const key = normalizeText(name);
+    if (!seen.has(key)) seen.set(key, name);
+  };
+  ((state && state.aisles) || []).forEach(add);
+  CATEGORY_ORDER.forEach((cat) => {
+    ((state && state[cat]) || []).forEach((item) => {
+      (item.ingredients || []).forEach((ing) => add(ing.rayon));
+    });
+  });
+  const manuels = state && state.courses && Array.isArray(state.courses.manuels) ? state.courses.manuels : [];
+  manuels.forEach((m) => add(m.rayon));
+  return Array.from(seen.values()).sort(compareAisles);
+}
+
+/* Enregistre un rayon et retourne son libellé canonique (espaces retirés, doublon évité) */
+function addAisle(name) {
+  const value = String(name == null ? '' : name).trim();
+  if (!value) return '';
+  const key = normalizeText(value);
+  const existing = aislesList().find((a) => normalizeText(a) === key);
+  if (existing) return existing;
+  if (!Array.isArray(state.aisles)) state.aisles = [];
+  state.aisles.push(value);
+  state.aisles = normalizeAisles(state.aisles);
+  saveState();
+  return value;
+}
+
+/* Nombre d'utilisations d'un rayon (ingrédients du catalogue + articles manuels) */
+function aisleUsage(name) {
+  const key = normalizeText(name);
+  let count = 0;
+  CATEGORY_ORDER.forEach((cat) => {
+    (state[cat] || []).forEach((item) => {
+      (item.ingredients || []).forEach((ing) => {
+        if (normalizeText(ing.rayon) === key) count += 1;
+      });
+    });
+  });
+  (state.courses.manuels || []).forEach((m) => {
+    if (normalizeText(m.rayon) === key) count += 1;
+  });
+  return count;
+}
+
+/* Remplace un rayon par un autre partout (catalogue + articles manuels) */
+function replaceAisleEverywhere(fromName, toName) {
+  const key = normalizeText(fromName);
+  if (!key || normalizeText(toName) === key) return 0;
+  let total = 0;
+  CATEGORY_ORDER.forEach((cat) => {
+    (state[cat] || []).forEach((item) => {
+      (item.ingredients || []).forEach((ing) => {
+        if (normalizeText(ing.rayon) === key) {
+          ing.rayon = toName;
+          total += 1;
+        }
+      });
+    });
+  });
+  (state.courses.manuels || []).forEach((m) => {
+    if (normalizeText(m.rayon) === key) {
+      m.rayon = toName;
+      total += 1;
+    }
+  });
+  return total;
+}
+
+/* Retire un rayon déclaré de state.aisles */
+function dropAisleFromList(name) {
+  const key = normalizeText(name);
+  if (!Array.isArray(state.aisles)) return;
+  state.aisles = state.aisles.filter((a) => normalizeText(a) !== key);
+}
+
+/*
+  Suppression d'un rayon :
+    - mode 'autres' : ses ingrédients et articles manuels sont reclassés dans « Autres » ;
+    - mode 'vider'  : le champ rayon de ses ingrédients et articles manuels est vidé.
+  Retourne le nombre d'éléments mis à jour.
+*/
+function deleteAisle(name, mode) {
+  const target = mode === 'vider' ? '' : 'Autres';
+  const moved = replaceAisleEverywhere(name, target);
+  dropAisleFromList(name);
+  if (mode !== 'vider' && !(state.aisles || []).some((a) => normalizeText(a) === 'autres')) {
+    state.aisles = normalizeAisles((state.aisles || []).concat(['Autres']));
+  }
+  saveState();
+  renderAll();
+  return moved;
+}
+
+/* Fusion : chaque rayon de `sources` est remplacé par `targetName` */
+function mergeAisles(sources, targetName) {
+  const target = addAisle(targetName) || 'Autres';
+  const targetKey = normalizeText(target);
+  let total = 0;
+  (sources || []).forEach((src) => {
+    const key = normalizeText(src);
+    if (!key || key === targetKey) return;
+    total += replaceAisleEverywhere(src, target);
+    dropAisleFromList(src);
+  });
+  saveState();
+  renderAll();
+  return total;
+}
+
+/* Gestionnaire de rayons (Options → 🏷️ Rayons du magasin) */
+function renderAislesManager() {
+  const box = $('#aisles-manager');
+  if (!box) return;
+  const list = aislesList();
+  if (!list.length) {
+    box.innerHTML = '<p class="hint">Aucun rayon pour le moment : ajoute un rayon depuis une fiche du catalogue ou un article de courses.</p>';
+    return;
+  }
+  box.innerHTML = list.map((name) => {
+    const uses = aisleUsage(name);
+    return `
+      <div class="aisle-row" data-aisle="${esc(name)}">
+        <label class="aisle-check">
+          <input type="checkbox" class="aisle-pick" value="${esc(name)}">
+          <span>${esc(name)}</span>
+        </label>
+        <span class="hint">${uses} utilisation${uses > 1 ? 's' : ''}</span>
+        <button class="btn small" type="button" data-action="aisle-to-autres" data-name="${esc(name)}" title="Supprimer ce rayon et reclasser ses éléments dans « Autres »">♻️ Vers Autres</button>
+        <button class="btn small danger" type="button" data-action="aisle-empty" data-name="${esc(name)}" title="Supprimer ce rayon et vider le champ rayon de ses éléments">🗑 Vider</button>
+      </div>`;
+  }).join('');
+}
+
+function onAislesManagerClick(event) {
+  const btn = event.target.closest('button[data-action]');
+  if (!btn) return;
+  const name = btn.dataset.name || '';
+  if (!name) return;
+  const uses = aisleUsage(name);
+  const msgEl = $('#aisles-msg');
+  const plural = uses > 1 ? 's' : '';
+
+  if (btn.dataset.action === 'aisle-to-autres') {
+    if (!window.confirm(`Supprimer le rayon « ${name} » et reclasser ses ${uses} élément${plural} dans « Autres » ?`)) return;
+    const moved = deleteAisle(name, 'autres');
+    setInlineMsg(msgEl, 'ok', `Rayon « ${name} » supprimé : ${moved} élément${moved > 1 ? 's' : ''} reclassé${moved > 1 ? 's' : ''} dans « Autres ».`);
+    showToast('Rayon supprimé');
+    return;
+  }
+
+  if (btn.dataset.action === 'aisle-empty') {
+    if (!window.confirm(`Supprimer le rayon « ${name} » et vider le champ rayon de ses ${uses} élément${plural} ?\n\nCes éléments n'auront plus de rayon (ils apparaîtront dans « Autres » sur la liste de courses).`)) return;
+    const moved = deleteAisle(name, 'vider');
+    setInlineMsg(msgEl, 'ok', `Rayon « ${name} » supprimé : ${moved} élément${moved > 1 ? 's' : ''} sans rayon.`);
+    showToast('Rayon supprimé');
+  }
+}
+
+function onMergeAislesClick() {
+  const msgEl = $('#aisles-msg');
+  const picked = $$('.aisle-pick:checked').map((cb) => cb.value);
+  const target = $('#aisle-merge-target .combo-value').value.trim();
+  if (picked.length < 2) {
+    setInlineMsg(msgEl, 'error', 'Coche au moins deux rayons à fusionner dans la liste ci-dessus.');
+    return;
+  }
+  if (!target) {
+    setInlineMsg(msgEl, 'error', 'Indique le rayon cible (choisis-le dans la liste ou tape un nouveau nom).');
+    return;
+  }
+  const targetKey = normalizeText(target);
+  const moved = picked.reduce((sum, name) => sum + (normalizeText(name) === targetKey ? 0 : aisleUsage(name)), 0);
+  const label = picked.map((n) => '« ' + n + ' »').join(', ');
+  if (!window.confirm(`Fusionner ${label} vers « ${target} » ?\n\n${moved} élément${moved > 1 ? 's' : ''} seront mis à jour dans le catalogue et les articles manuels.`)) return;
+  const total = mergeAisles(picked, target);
+  setInlineMsg(msgEl, 'ok', `Rayons fusionnés vers « ${target} » : ${total} élément${total > 1 ? 's' : ''} mis à jour.`);
+  showToast('Rayons fusionnés');
+}
+
 /* ---------- Options ---------- */
 
 function renderOptions() {
   const opt = state.options;
   const startInput = $('#opt-start');
   if (document.activeElement !== startInput) startInput.value = opt.startDate;
+
+  const daysInput = $('#opt-days');
+  if (daysInput && document.activeElement !== daysInput) daysInput.value = daysToShow();
 
   const midiStart = $('#opt-midi-start');
   if (document.activeElement !== midiStart) midiStart.value = opt.midi.start;
@@ -1579,6 +2142,27 @@ function applyOptionChange(input) {
     opt.ai.geminiModel = input.value.trim() || DEFAULT_GEMINI_MODEL;
     saveState();
     input.value = opt.ai.geminiModel;
+    return;
+  }
+
+  if (id === 'opt-days') {
+    const raw = String(input.value).trim();
+    const n = Math.round(Number(raw));
+    if (!raw || !Number.isFinite(n)) {
+      input.value = daysToShow();
+      setInlineMsg($('#opt-days-msg'), 'error', `Indique un nombre de jours entre ${MIN_DAYS_TO_SHOW} et ${MAX_DAYS_TO_SHOW}.`);
+      return;
+    }
+    const clamped = clampDays(n);
+    opt.daysToShow = clamped;
+    saveState();
+    input.value = clamped;
+    setInlineMsg($('#opt-days-msg'), n !== clamped ? 'info' : 'ok', n !== clamped
+      ? `Nombre ramené à ${clamped} (limites : ${MIN_DAYS_TO_SHOW} à ${MAX_DAYS_TO_SHOW}).`
+      : `Période affichée : ${clamped} jour${clamped > 1 ? 's' : ''} à partir du ${shortDate(parseDateKey(state.options.startDate))}.`);
+    renderPlanning();
+    renderCourses();
+    showToast(`Période affichée : ${clamped} jour${clamped > 1 ? 's' : ''}`);
     return;
   }
 
@@ -1775,7 +2359,7 @@ function downloadFile(filename, content, mime) {
 function exportICS() {
   const content = buildICSFile();
   if (!content) {
-    showToast('Aucun repas à exporter sur ces 7 jours');
+    showToast(`Aucun repas à exporter sur ces ${daysToShow()} jour${daysToShow() > 1 ? 's' : ''}`);
     return;
   }
   downloadFile(`repas-${dateKey(viewStart)}.ics`, content, 'text/calendar;charset=utf-8');
@@ -1787,15 +2371,16 @@ function exportICS() {
 function resetAll() {
   const ok = window.confirm(
     'Réinitialiser toutes les données (catalogue, repas enregistrés, liste de courses, dates et horaires) et revenir aux exemples ?\n\n' +
-    'Tes menus types et tes clés (Google, OpenRouter, Gemini) sont conservés. La sauvegarde de secours de la V1 (gestionMenus.v1) n\u2019est pas supprimée.'
+    'Tes menus types, tes rayons personnalisés et tes clés (Google, OpenRouter, Gemini) sont conservés. La sauvegarde de secours de la V1 (gestionMenus.v1) n\u2019est pas supprimée.'
   );
   if (!ok) return;
   const keepGoogle = Object.assign({}, state.options.google);
   const keepAi = Object.assign({}, state.options.ai);
+  const keepAisles = (state.aisles || []).slice();
   state = normalizeState(seedState());
   state.options.google = keepGoogle;
   state.options.ai = keepAi;
-  state.flags.presetOffered = true;
+  if (keepAisles.length) state.aisles = normalizeAisles(keepAisles);
   viewStart = parseDateKey(state.options.startDate);
   activeCategory = 'plats';
   personDrafts = {};
@@ -1845,12 +2430,12 @@ function bindEvents() {
 
   /* Planning */
   $('#btn-prev-week').addEventListener('click', () => {
-    viewStart = addDays(viewStart, -DAYS_IN_VIEW);
+    viewStart = addDays(viewStart, -daysToShow());
     renderPlanning();
     renderCourses();
   });
   $('#btn-next-week').addEventListener('click', () => {
-    viewStart = addDays(viewStart, DAYS_IN_VIEW);
+    viewStart = addDays(viewStart, daysToShow());
     renderPlanning();
     renderCourses();
   });
@@ -1878,7 +2463,7 @@ function bindEvents() {
 
   /* Options */
   [
-    'opt-start', 'opt-midi-start', 'opt-midi-duration', 'opt-soir-start', 'opt-soir-duration',
+    'opt-start', 'opt-days', 'opt-midi-start', 'opt-midi-duration', 'opt-soir-start', 'opt-soir-duration',
     'opt-gcal-clientid', 'opt-gcal-calendar', 'opt-ai-provider', 'opt-ai-key', 'opt-ai-model',
     'opt-ai-gemini-key', 'opt-ai-gemini-model',
   ].forEach((id) => {
@@ -1886,6 +2471,10 @@ function bindEvents() {
     if (el) el.addEventListener('change', () => applyOptionChange(el));
   });
   $('#btn-next-monday').addEventListener('click', resetStartToNextMonday);
+
+  /* Rayons du magasin */
+  $('#aisles-manager').addEventListener('click', onAislesManagerClick);
+  $('#btn-merge-aisles').addEventListener('click', onMergeAislesClick);
 
   /* Google Calendar (connexion directe) */
   $('#btn-gcal-connect').addEventListener('click', connectGoogle);
@@ -1910,6 +2499,8 @@ function bindEvents() {
   $('#menutypes-cards').addEventListener('click', onMenuTypesClick);
   $('#btn-mt-editor-cancel').addEventListener('click', closeMenuTypeEditor);
   $('#btn-mt-editor-save').addEventListener('click', onEditorSaveMenuType);
+  $('#btn-mt-add-day').addEventListener('click', onEditorAddDay);
+  $('#btn-mt-remove-day').addEventListener('click', onEditorRemoveDay);
   $('#mt-editor-days').addEventListener('change', updateTemplateSummaries);
   $('#mt-editor-days').addEventListener('click', onEditorStepperClick);
   $('#btn-save-week-template').addEventListener('click', () => openSaveMenuTypeModal(menuTypeFromWeek(), {}));
@@ -1923,20 +2514,20 @@ function bindEvents() {
   $('#mt-import-close').addEventListener('click', closeImportMenuTypeModal);
   $$('[data-close-mt-import]').forEach((el) => el.addEventListener('click', closeImportMenuTypeModal));
 
-  /* OpenRouter (proposition d'ingrédients + catalogue usuel) */
+  /* Assistant IA : proposition d'ingrédients pour un élément */
   $('#btn-suggest-ing').addEventListener('click', suggestIngredientsForModal);
-  $('#btn-preset').addEventListener('click', loadPresetFromButton);
-  $('#btn-ai-preset').addEventListener('click', preloadCatalogueViaAi);
 
   /* Pied de page */
   $('#btn-reset').addEventListener('click', resetAll);
+
+  /* Combobox « recherchables » (planning, menus types, rayons) */
+  bindComboEvents();
 }
 
 /* ---------- Démarrage ---------- */
 
 function init() {
   fillDatalist('units-list', UNITS);
-  fillDatalist('aisles-list', AISLES);
   fillDatalist('gemini-models', GEMINI_MODEL_SUGGESTIONS);
   state = loadState();
   googleToken = loadGoogleToken();
@@ -1953,7 +2544,6 @@ function init() {
   if (migrationHappened) {
     showToast('Données de la V1 migrées ✅ — tes anciens accompagnements sont répartis entre « Féculents » et « Légumes » (modifiables pour les reclasser).');
   }
-  offerPresetOnce();
 }
 
 document.addEventListener('DOMContentLoaded', init);
@@ -2087,7 +2677,7 @@ function renderGoogleStatus() {
   } else if (!connected) {
     infoEl.textContent = 'Connecte-toi à Google Calendar dans l\u2019onglet Options pour activer l\u2019envoi direct.';
   } else if (!count) {
-    infoEl.textContent = 'Aucun repas à envoyer sur ces 7 jours.';
+    infoEl.textContent = `Aucun repas à envoyer sur ces ${daysToShow()} jour${daysToShow() > 1 ? 's' : ''}.`;
   } else {
     const cal = googleCalendarId();
     const calLabel = cal === 'primary' ? '' : ` · calendrier : ${cal}`;
@@ -2298,7 +2888,7 @@ async function syncToGoogleCalendar() {
 
   const events = buildMealEvents();
   if (!events.length) {
-    setInlineMsg(msgEl, 'error', 'Aucun repas à envoyer sur ces 7 jours.');
+    setInlineMsg(msgEl, 'error', `Aucun repas à envoyer sur ces ${daysToShow()} jour${daysToShow() > 1 ? 's' : ''}.`);
     return;
   }
 
@@ -2313,7 +2903,7 @@ async function syncToGoogleCalendar() {
   const failures = [];
 
   try {
-    const existing = await googleListAppEvents(viewStart, addDays(viewStart, DAYS_IN_VIEW));
+    const existing = await googleListAppEvents(viewStart, addDays(viewStart, daysToShow()));
 
     const bySlot = new Map();
     existing.forEach((ev) => {
@@ -2364,7 +2954,7 @@ async function syncToGoogleCalendar() {
       const lines = obsolete.slice(0, 8).map((ev) => '• ' + describeGoogleEvent(ev)).join('\n');
       const more = obsolete.length > 8 ? `\n… et ${obsolete.length - 8} autre(s)` : '';
       const ok = window.confirm(
-        `${obsolete.length} événement(s) créé(s) par l\u2019appli sur ces 7 jours ne correspondent plus à un repas planifié et vont être supprimés :\n\n${lines}${more}\n\nContinuer ?`
+        `${obsolete.length} événement(s) créé(s) par l\u2019appli sur ces ${daysToShow()} jours ne correspondent plus à un repas planifié et vont être supprimés :\n\n${lines}${more}\n\nContinuer ?`
       );
       if (ok) toDelete = toDelete.concat(obsolete);
     }
@@ -2745,7 +3335,7 @@ function buildIngredientPrompt(nom, personnes) {
     '{"ingredients":[{"nom":"Poulet fermier","quantite":1,"unite":"pièce","rayon":"Boucherie"}]}',
     'Contraintes : 3 à 10 ingrédients, quantités adaptées au nombre de personnes.',
     'Unités parmi : ' + UNITS.join(', ') + '.',
-    'Rayons parmi : ' + AISLES.join(', ') + '.',
+    'Rayons parmi : ' + aislesList().join(', ') + '.',
     'Noms d\u2019ingrédients en français, sans marque.',
   ].join(' ');
 }
@@ -2808,254 +3398,6 @@ async function suggestIngredientsForModal() {
   }
 }
 
-/* ---------- OpenRouter : préchargement du catalogue usuel ---------- */
-
-const PRESET_COUNTS = { plats: 15, feculents: 15, legumes: 15 };
-
-function buildPreloadPrompt(category) {
-  const c = CATEGORIES[category];
-  const exemples = category === 'plats'
-    ? 'poulet rôti, steak haché, poisson pané, gratin de pâtes'
-    : (category === 'feculents' ? 'riz, pâtes, purée, semoule, lentilles' : 'haricots verts, carottes, courgettes, épinards');
-  return [
-    `Donne ${PRESET_COUNTS[category]} « ${c.title.toLowerCase()} » de la cuisine française du quotidien (exemples : ${exemples}).`,
-    'Renvoie uniquement un objet JSON de la forme :',
-    '{"items":[{"nom":"Poulet rôti","personnes":4,"ingredients":[{"nom":"Poulet fermier","quantite":1,"unite":"pièce","rayon":"Boucherie"}]}]}',
-    'Contraintes : noms courts en français, sans doublon, 3 à 8 ingrédients par élément, quantités pour 4 personnes.',
-    'Unités parmi : ' + UNITS.join(', ') + '.',
-    'Rayons parmi : ' + AISLES.join(', ') + '.',
-  ].join(' ');
-}
-
-function normalizeAiItems(rawItems, max) {
-  const out = [];
-  const seen = new Set();
-  (Array.isArray(rawItems) ? rawItems : []).forEach((raw) => {
-    if (!raw || typeof raw !== 'object') return;
-    const nom = String(raw.nom || raw.name || '').trim();
-    if (!nom) return;
-    const key = normalizeText(nom);
-    if (seen.has(key)) return;
-    const ingredients = normalizeAiIngredients(raw.ingredients);
-    if (!ingredients.length) return;
-    seen.add(key);
-    out.push({ nom: nom, personnes: clampPersons(raw.personnes), ingredients: ingredients });
-  });
-  return out.slice(0, max);
-}
-
-/* Ajoute des éléments générés au catalogue en ignorant les doublons (même nom) */
-function mergeAiItems(collected) {
-  const report = { added: { plats: 0, feculents: 0, legumes: 0 }, skipped: 0, total: 0 };
-  CATEGORY_ORDER.forEach((cat) => {
-    const items = collected[cat] || [];
-    if (!items.length) return;
-    const existing = new Set(state[cat].map((it) => normalizeText(it.nom)));
-    items.forEach((item) => {
-      const key = normalizeText(item.nom);
-      if (existing.has(key)) { report.skipped += 1; return; }
-      state[cat].push({ id: uid(), nom: item.nom, personnes: item.personnes, ingredients: item.ingredients });
-      existing.add(key);
-      report.added[cat] += 1;
-      report.total += 1;
-    });
-  });
-  if (report.total) { saveState(); renderAll(); }
-  return report;
-}
-
-async function preloadCatalogueViaAi() {
-  const btn = $('#btn-ai-preset');
-  const msgEl = $('#preset-msg');
-  const provider = aiProvider();
-  if (!aiKey(provider)) {
-    setInlineMsg(msgEl, 'error', aiErrorMessage({ code: 'NO_KEY', provider: provider }));
-    return;
-  }
-  const model = aiModel(provider);
-  const label = aiProviderLabel(provider);
-  const restore = startButtonLoading(btn, '⏳ Génération…');
-  const collected = {};
-  const failed = [];
-
-  try {
-    for (let i = 0; i < CATEGORY_ORDER.length; i += 1) {
-      const cat = CATEGORY_ORDER[i];
-      btn.textContent = `⏳ Génération ${i + 1}/3 (${CATEGORIES[cat].title.toLowerCase()})…`;
-      setInlineMsg(msgEl, 'info', `Génération ${i + 1}/3 — ${CATEGORIES[cat].title} avec ${label} (${model})…`);
-      try {
-        const result = await requestAiJson([
-          { role: 'system', content: AI_SYSTEM_PROMPT },
-          { role: 'user', content: buildPreloadPrompt(cat) },
-        ]);
-        const items = normalizeAiItems(result.data.items, PRESET_COUNTS[cat]);
-        if (items.length) collected[cat] = items;
-        else failed.push(CATEGORIES[cat].title + ' : réponse vide');
-      } catch (err) {
-        failed.push(CATEGORIES[cat].title + ' : ' + aiErrorMessage(err));
-        if (err && (err.status === 401 || err.status === 403)) break;
-      }
-    }
-
-    const generated = Object.keys(collected);
-    if (!generated.length) {
-      setInlineMsg(msgEl, 'error', 'Aucune catégorie générée. ' + failed.join(' | '));
-      return;
-    }
-
-    const counts = CATEGORY_ORDER
-      .map((cat) => `${CATEGORIES[cat].short} : ${(collected[cat] || []).length}`)
-      .join(' · ');
-    const ok = window.confirm(
-      `${label} (${model}) a proposé :\n\n${counts}\n\nAjouter ces éléments au catalogue ? Les doublons (même nom) seront ignorés.`
-    );
-    if (!ok) {
-      setInlineMsg(msgEl, 'info', 'Ajout annulé — rien n\u2019a été modifié.');
-      return;
-    }
-
-    const report = mergeAiItems(collected);
-    const parts = [];
-    CATEGORY_ORDER.forEach((cat) => {
-      if (report.added[cat]) parts.push(`${report.added[cat]} ${CATEGORIES[cat].short.toLowerCase()}`);
-    });
-    let text = `✅ ${report.total} élément${report.total > 1 ? 's' : ''} ajouté${report.total > 1 ? 's' : ''}`
-      + (parts.length ? ` (${parts.join(', ')})` : '')
-      + (report.skipped ? ` · ${report.skipped} doublon${report.skipped > 1 ? 's' : ''} ignoré${report.skipped > 1 ? 's' : ''}` : '')
-      + '.';
-    if (failed.length) text += ' ⚠️ ' + failed.join(' | ');
-    setInlineMsg(msgEl, failed.length ? 'error' : 'ok', text);
-    showToast(report.total ? `${report.total} éléments ajoutés au catalogue` : 'Aucun nouvel élément (doublons)');
-  } finally {
-    restore();
-  }
-}
-
-/* ---------- Catalogue usuel (cuisine française du quotidien) ---------- */
-
-/*
-  Format : [nom, [[ingrédient, quantité, unité, rayon], …]]
-  Les quantités sont prévues pour 4 personnes (personnes = 4).
-*/
-const PRESET_CATALOGUE = {
-  plats: [
-    ['Poulet rôti', [['Poulet fermier', 1, 'pièce', 'Boucherie'], ['Ail', 3, 'gousse', 'Fruits et légumes'], ['Citron', 1, 'pièce', 'Fruits et légumes'], ['Thym', 2, 'c. à café', 'Épicerie salée'], ['Huile d’olive', 3, 'c. à soupe', 'Épicerie salée']]],
-    ['Spaghetti bolognaise', [['Spaghetti', 400, 'g', 'Épicerie salée'], ['Bœuf haché', 500, 'g', 'Boucherie'], ['Tomates concassées', 800, 'g', 'Épicerie salée'], ['Oignon', 2, 'pièce', 'Fruits et légumes'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Parmesan râpé', 60, 'g', 'Crémerie']]],
-    ['Saumon grillé au citron', [['Pavé de saumon', 4, 'pièce', 'Poissonnerie'], ['Citron', 2, 'pièce', 'Fruits et légumes'], ['Ciboulette', 1, 'botte', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
-    ['Cuisses de poulet au four', [['Cuisses de poulet', 4, 'pièce', 'Boucherie'], ['Pommes de terre', 800, 'g', 'Fruits et légumes'], ['Ail', 3, 'gousse', 'Fruits et légumes'], ['Herbes de Provence', 2, 'c. à café', 'Épicerie salée'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
-    ['Steak haché grillé', [['Steak haché', 4, 'pièce', 'Boucherie'], ['Sel', 1, 'pincée', 'Épicerie salée'], ['Poivre', 1, 'pincée', 'Épicerie salée']]],
-    ['Bœuf bourguignon', [['Bœuf à braiser', 800, 'g', 'Boucherie'], ['Carottes', 3, 'pièce', 'Fruits et légumes'], ['Oignon', 2, 'pièce', 'Fruits et légumes'], ['Vin rouge', 50, 'cl', 'Boissons'], ['Champignons de Paris', 250, 'g', 'Fruits et légumes'], ['Farine', 2, 'c. à soupe', 'Épicerie salée']]],
-    ['Blanquette de veau', [['Épaule de veau', 800, 'g', 'Boucherie'], ['Carottes', 3, 'pièce', 'Fruits et légumes'], ['Poireau', 1, 'pièce', 'Fruits et légumes'], ['Crème fraîche', 20, 'cl', 'Crémerie'], ['Beurre', 30, 'g', 'Crémerie'], ['Farine', 2, 'c. à soupe', 'Épicerie salée']]],
-    ['Poisson blanc pané', [['Filet de poisson blanc', 4, 'pièce', 'Poissonnerie'], ['Chapelure', 100, 'g', 'Épicerie salée'], ['Œuf', 2, 'pièce', 'Crémerie'], ['Farine', 3, 'c. à soupe', 'Épicerie salée'], ['Huile de tournesol', 20, 'cl', 'Épicerie salée']]],
-    ['Cabillaud à la tomate', [['Dos de cabillaud', 4, 'pièce', 'Poissonnerie'], ['Tomates concassées', 400, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
-    ['Truite aux amandes', [['Truite', 4, 'pièce', 'Poissonnerie'], ['Amandes effilées', 50, 'g', 'Épicerie salée'], ['Beurre', 30, 'g', 'Crémerie'], ['Citron', 1, 'pièce', 'Fruits et légumes']]],
-    ['Gratin de pâtes au jambon', [['Pâtes', 400, 'g', 'Épicerie salée'], ['Jambon', 4, 'tranche', 'Boucherie'], ['Crème fraîche', 25, 'cl', 'Crémerie'], ['Fromage râpé', 100, 'g', 'Crémerie'], ['Lait', 20, 'cl', 'Crémerie']]],
-    ['Hachis parmentier', [['Bœuf haché', 500, 'g', 'Boucherie'], ['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Oignon', 2, 'pièce', 'Fruits et légumes'], ['Lait', 20, 'cl', 'Crémerie'], ['Beurre', 40, 'g', 'Crémerie'], ['Fromage râpé', 60, 'g', 'Crémerie']]],
-    ['Omelette nature', [['Œuf', 8, 'pièce', 'Crémerie'], ['Beurre', 15, 'g', 'Crémerie'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Quiche lorraine', [['Pâte brisée', 1, 'pièce', 'Surgelés'], ['Lardons', 200, 'g', 'Boucherie'], ['Œuf', 4, 'pièce', 'Crémerie'], ['Crème fraîche', 25, 'cl', 'Crémerie'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
-    ['Saucisses grillées', [['Saucisses', 8, 'pièce', 'Boucherie'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée']]],
-  ],
-  feculents: [
-    ['Riz basmati', [['Riz basmati', 300, 'g', 'Épicerie salée'], ['Bouillon de volaille', 1, 'cube', 'Épicerie salée'], ['Beurre', 15, 'g', 'Crémerie']]],
-    ['Purée maison', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Lait', 20, 'cl', 'Crémerie'], ['Beurre', 40, 'g', 'Crémerie'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
-    ['Pommes de terre sautées', [['Pommes de terre', 800, 'g', 'Fruits et légumes'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Beurre', 30, 'g', 'Crémerie'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
-    ['Riz long grain', [['Riz long grain', 300, 'g', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Coquillettes au beurre', [['Coquillettes', 400, 'g', 'Épicerie salée'], ['Beurre', 30, 'g', 'Crémerie'], ['Emmental râpé', 50, 'g', 'Crémerie']]],
-    ['Pommes de terre vapeur', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Persil', 0.5, 'botte', 'Fruits et légumes'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Gratin dauphinois', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Crème fraîche', 30, 'cl', 'Crémerie'], ['Lait', 20, 'cl', 'Crémerie'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
-    ['Frites maison', [['Pommes de terre', 1, 'kg', 'Fruits et légumes'], ['Huile de friture', 50, 'cl', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Semoule', [['Semoule fine', 300, 'g', 'Épicerie salée'], ['Beurre', 20, 'g', 'Crémerie'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Boulgour', [['Boulgour', 300, 'g', 'Épicerie salée'], ['Bouillon de volaille', 1, 'cube', 'Épicerie salée'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée']]],
-    ['Quinoa', [['Quinoa', 300, 'g', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Lentilles vertes', [['Lentilles vertes', 300, 'g', 'Épicerie salée'], ['Carotte', 1, 'pièce', 'Fruits et légumes'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
-    ['Haricots blancs', [['Haricots blancs', 400, 'g', 'Épicerie salée'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
-    ['Pois cassés', [['Pois cassés', 300, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Carotte', 1, 'pièce', 'Fruits et légumes'], ['Lardons', 100, 'g', 'Boucherie']]],
-    ['Polenta', [['Polenta', 250, 'g', 'Épicerie salée'], ['Lait', 50, 'cl', 'Crémerie'], ['Beurre', 20, 'g', 'Crémerie'], ['Parmesan râpé', 40, 'g', 'Crémerie']]],
-  ],
-  legumes: [
-    ['Haricots verts', [['Haricots verts', 600, 'g', 'Fruits et légumes'], ['Beurre', 20, 'g', 'Crémerie'], ['Ail', 1, 'gousse', 'Fruits et légumes']]],
-    ['Ratatouille', [['Courgette', 2, 'pièce', 'Fruits et légumes'], ['Aubergine', 1, 'pièce', 'Fruits et légumes'], ['Poivron', 2, 'pièce', 'Fruits et légumes'], ['Tomates concassées', 400, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 3, 'c. à soupe', 'Épicerie salée']]],
-    ['Épinards à la crème', [['Épinards frais', 800, 'g', 'Fruits et légumes'], ['Crème fraîche', 15, 'cl', 'Crémerie'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Muscade', 1, 'pincée', 'Épicerie salée']]],
-    ['Petits pois', [['Petits pois', 500, 'g', 'Surgelés'], ['Beurre', 20, 'g', 'Crémerie'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Carottes râpées', [['Carottes', 4, 'pièce', 'Fruits et légumes'], ['Citron', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
-    ['Brocoli vapeur', [['Brocoli', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée'], ['Sel', 1, 'pincée', 'Épicerie salée']]],
-    ['Chou-fleur gratiné', [['Chou-fleur', 1, 'pièce', 'Fruits et légumes'], ['Lait', 25, 'cl', 'Crémerie'], ['Farine', 2, 'c. à soupe', 'Épicerie salée'], ['Beurre', 30, 'g', 'Crémerie'], ['Chapelure', 30, 'g', 'Épicerie salée']]],
-    ['Courgettes poêlées', [['Courgette', 3, 'pièce', 'Fruits et légumes'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée'], ['Thym', 1, 'c. à café', 'Épicerie salée']]],
-    ['Tomates provençales', [['Tomate', 6, 'pièce', 'Fruits et légumes'], ['Ail', 2, 'gousse', 'Fruits et légumes'], ['Persil', 0.5, 'botte', 'Fruits et légumes'], ['Chapelure', 40, 'g', 'Épicerie salée'], ['Huile d’olive', 3, 'c. à soupe', 'Épicerie salée']]],
-    ['Salade verte', [['Salade verte', 1, 'pièce', 'Fruits et légumes'], ['Vinaigre balsamique', 1, 'c. à soupe', 'Épicerie salée'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée'], ['Moutarde', 1, 'c. à café', 'Épicerie salée']]],
-    ['Endives au jambon', [['Endives', 4, 'pièce', 'Fruits et légumes'], ['Jambon', 4, 'tranche', 'Boucherie'], ['Crème fraîche', 15, 'cl', 'Crémerie'], ['Comté râpé', 50, 'g', 'Crémerie']]],
-    ['Poireaux vinaigrette', [['Poireau', 4, 'pièce', 'Fruits et légumes'], ['Vinaigre balsamique', 1, 'c. à soupe', 'Épicerie salée'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée'], ['Moutarde', 1, 'c. à café', 'Épicerie salée']]],
-    ['Betteraves', [['Betteraves cuites', 400, 'g', 'Épicerie salée'], ['Oignon', 1, 'pièce', 'Fruits et légumes'], ['Huile d’olive', 1, 'c. à soupe', 'Épicerie salée']]],
-    ['Champignons poêlés', [['Champignons de Paris', 400, 'g', 'Fruits et légumes'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Persil', 0.5, 'botte', 'Fruits et légumes'], ['Beurre', 20, 'g', 'Crémerie']]],
-    ['Poivrons grillés', [['Poivron', 3, 'pièce', 'Fruits et légumes'], ['Ail', 1, 'gousse', 'Fruits et légumes'], ['Huile d’olive', 2, 'c. à soupe', 'Épicerie salée']]],
-  ],
-};
-
-/* Ajoute le catalogue usuel en ignorant les doublons (même nom, dans la même catégorie) */
-function applyPresetCatalogue() {
-  const report = { added: { plats: 0, feculents: 0, legumes: 0 }, skipped: 0, total: 0 };
-  CATEGORY_ORDER.forEach((cat) => {
-    const existing = new Set(state[cat].map((it) => normalizeText(it.nom)));
-    (PRESET_CATALOGUE[cat] || []).forEach((entry) => {
-      const nom = entry[0];
-      const key = normalizeText(nom);
-      if (existing.has(key)) { report.skipped += 1; return; }
-      state[cat].push({
-        id: uid(),
-        nom: nom,
-        personnes: DEFAULT_PERSONS,
-        ingredients: (entry[1] || []).map((ing) => ({
-          nom: ing[0],
-          quantite: Math.max(0, Number(ing[1]) || 0),
-          unite: ing[2] || '',
-          rayon: ing[3] || '',
-        })),
-      });
-      existing.add(key);
-      report.added[cat] += 1;
-      report.total += 1;
-    });
-  });
-  if (report.total) { saveState(); renderAll(); }
-  return report;
-}
-
-function loadPresetFromButton() {
-  const msgEl = $('#preset-msg');
-  const n = {
-    plats: PRESET_CATALOGUE.plats.length,
-    feculents: PRESET_CATALOGUE.feculents.length,
-    legumes: PRESET_CATALOGUE.legumes.length,
-  };
-  const ok = window.confirm(
-    `Ajouter le catalogue usuel (${n.plats} plats, ${n.feculents} féculents, ${n.legumes} légumes) ?\n\n` +
-    'Les éléments déjà présents (même nom) seront ignorés : rien n\u2019est supprimé ni modifié.'
-  );
-  if (!ok) return;
-  const r = applyPresetCatalogue();
-  const text = r.total
-    ? `✅ ${r.total} élément${r.total > 1 ? 's' : ''} ajouté${r.total > 1 ? 's' : ''} (${r.added.plats} plats, ${r.added.feculents} féculents, ${r.added.legumes} légumes)`
-      + (r.skipped ? ` · ${r.skipped} ignoré${r.skipped > 1 ? 's' : ''} car déjà présent${r.skipped > 1 ? 's' : ''}` : '') + '.'
-    : `Tous les éléments du catalogue usuel sont déjà présents (${r.skipped} ignorés).`;
-  setInlineMsg(msgEl, r.total ? 'ok' : 'info', text);
-  showToast(r.total ? `${r.total} éléments ajoutés au catalogue` : 'Catalogue déjà complet');
-}
-
-/* Proposition unique au premier lancement de la V3 */
-function offerPresetOnce() {
-  if (!state || !state.flags || state.flags.presetOffered) return;
-  state.flags.presetOffered = true;
-  saveState();
-  const ok = window.confirm(
-    'Ajouter le catalogue usuel de la cuisine française ?\n\n' +
-    '15 plats principaux, 15 féculents et 15 légumes (ingrédients prévus pour 4 personnes).\n\n' +
-    'Rien n\u2019est écrasé : les éléments déjà présents (même nom) sont ignorés. Tu pourras recharger ce catalogue plus tard dans l\u2019onglet Options.'
-  );
-  if (!ok) return;
-  const r = applyPresetCatalogue();
-  if (r.total) showToast(`${r.total} éléments ajoutés au catalogue usuel ✅`);
-}
-
 /* ---------- Sauvegarde et partage des données (export / import JSON) ---------- */
 
 /*
@@ -3069,14 +3411,17 @@ function buildExportPayload() {
     version: 1,
     exportedAt: new Date().toISOString(),
     data: {
+      entrees: state.entrees,
       plats: state.plats,
       feculents: state.feculents,
       legumes: state.legumes,
       meals: state.meals,
       courses: state.courses,
+      aisles: state.aisles,
       menuTypes: menuTypes,
       options: {
         startDate: opt.startDate,
+        daysToShow: opt.daysToShow,
         midi: opt.midi,
         soir: opt.soir,
         ai: {
@@ -3113,10 +3458,12 @@ function importDataFromText(text) {
   }
   if (!parsed || typeof parsed !== 'object') throw new Error('Fichier illisible : contenu inattendu.');
   const source = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-  const hasData = ['plats', 'feculents', 'legumes', 'meals', 'courses'].some((key) => source[key] !== undefined);
+  const hasData = ['entrees', 'plats', 'feculents', 'legumes', 'meals', 'courses', 'aisles'].some((key) => source[key] !== undefined);
   if (!hasData) throw new Error('Format non reconnu : ce fichier ne contient pas de données « Gestion des menus ».');
 
   const imported = normalizeState(source);
+  /* un fichier sans liste de rayons (export V3) conserve la liste locale */
+  if (!Array.isArray(source.aisles)) imported.aisles = (state.aisles || []).slice();
   /* les menus types ne sont remplacés que s'ils sont présents dans le fichier */
   if (Array.isArray(source.menuTypes)) {
     menuTypes = normalizeMenuTypesList(source.menuTypes);
@@ -3136,6 +3483,7 @@ function importDataFromText(text) {
   renderAll();
 
   return {
+    entrees: state.entrees.length,
     plats: state.plats.length,
     feculents: state.feculents.length,
     legumes: state.legumes.length,
@@ -3159,7 +3507,7 @@ function handleImportFile(file) {
         return;
       }
       const r = importDataFromText(String(reader.result || ''));
-      setInlineMsg(msgEl, 'ok', `✅ Import terminé : ${r.plats} plats, ${r.feculents} féculents, ${r.legumes} légumes, ${r.repas} repas enregistrés, ${r.menusTypes} menu${r.menusTypes > 1 ? 's' : ''} type${r.menusTypes > 1 ? 's' : ''}.`);
+      setInlineMsg(msgEl, 'ok', `✅ Import terminé : ${r.entrees} entrées, ${r.plats} plats, ${r.feculents} féculents, ${r.legumes} légumes, ${r.repas} repas enregistrés, ${r.menusTypes} menu${r.menusTypes > 1 ? 's' : ''} type${r.menusTypes > 1 ? 's' : ''}.`);
       showToast('Données importées ✅');
     } catch (err) {
       setInlineMsg(msgEl, 'error', (err && err.message) || 'Import impossible.');
@@ -3202,6 +3550,7 @@ function loadMenuTypes() {
 function normalizeMenuTypeSlot(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   return {
+    entreeId: String(s.entreeId || ''),
     platId: String(s.platId || ''),
     feculentId: String(s.feculentId || ''),
     legumeId: String(s.legumeId || ''),
@@ -3209,20 +3558,33 @@ function normalizeMenuTypeSlot(raw) {
   };
 }
 
+/* Un créneau de modèle est « rempli » dès qu'une catégorie est renseignée */
+function menuSlotHasContent(slot) {
+  if (!slot) return false;
+  return CATEGORY_ORDER.some((cat) => !!slot[CATEGORIES[cat].mealField]);
+}
+
 function normalizeMenuTypeDay(raw) {
   const d = raw && typeof raw === 'object' ? raw : {};
   return { midi: normalizeMenuTypeSlot(d.midi), soir: normalizeMenuTypeSlot(d.soir) };
 }
 
-/* Toujours 7 jours (index 0..6 = Jour 1..Jour 7), aucune date */
+/* Longueur libre : 1 à 31 jours (index 0 = Jour 1), aucune date.
+   Un modèle sans jours (format historique) retombe sur 7 jours. */
 function normalizeDays(rawJours) {
   const src = Array.isArray(rawJours) ? rawJours : [];
+  const length = clampDays(src.length || DEFAULT_DAYS_TO_SHOW);
   const jours = [];
-  for (let i = 0; i < 7; i += 1) jours.push(normalizeMenuTypeDay(src[i]));
+  for (let i = 0; i < length; i += 1) jours.push(normalizeMenuTypeDay(src[i]));
   return jours;
 }
 
-function emptyDays() { return normalizeDays([]); }
+function emptyDays(count) {
+  const length = clampDays(count == null ? daysToShow() : count);
+  const src = [];
+  for (let i = 0; i < length; i += 1) src.push(null);
+  return normalizeDays(src);
+}
 
 function newMenuTypeId() {
   let id = 'mt_' + uid();
@@ -3343,13 +3705,13 @@ function countMenuTypeMeals(type) {
   normalizeDays(type.jours).forEach((day) => {
     SLOTS.forEach((slot) => {
       const s = day[slot.id];
-      if (s && (s.platId || s.feculentId || s.legumeId)) n += 1;
+      if (menuSlotHasContent(s)) n += 1;
     });
   });
   return n;
 }
 
-/* Construit un modèle (7 jours) à partir des 7 jours affichés dans le Planning */
+/* Construit un modèle (X jours) à partir des jours affichés dans le Planning */
 function menuTypeFromWeek() {
   const jours = [];
   viewDates().forEach((day) => {
@@ -3359,6 +3721,7 @@ function menuTypeFromWeek() {
       const meal = getMeal(dateStr, slot.id);
       if (!meal) return;
       dayData[slot.id] = {
+        entreeId: meal.entreeId || '',
         platId: meal.platId || '',
         feculentId: meal.feculentId || '',
         legumeId: meal.legumeId || '',
@@ -3371,17 +3734,23 @@ function menuTypeFromWeek() {
 }
 
 /*
-  Applique un modèle aux 7 jours affichés (donc à partir de la date de début en cours) :
+  Applique un modèle aux jours affichés (donc à partir de la date de début en cours) :
     - mode 'fill'    : les créneaux déjà remplis sont conservés ;
-    - mode 'replace' : tous les repas de ces 7 jours sont d'abord effacés.
+    - mode 'replace' : tous les repas de la période affichée sont d'abord effacés.
+  Un modèle peut être plus long que la période affichée : seuls les
+  min(jours du modèle, jours affichés) premiers jours sont appliqués.
   Les références disparues du catalogue sont ignorées proprement (et signalées dans `missing`).
   L'écriture passe par setMeal() : même règle d'écrasement que le Planning, donc historique et
   liste de courses sont à jour automatiquement.
 */
 function applyMenuType(menuType, mode) {
-  const result = { written: 0, skippedFilled: 0, removed: 0, missing: [], startDate: dateKey(viewStart) };
+  const result = { written: 0, skippedFilled: 0, removed: 0, missing: [], startDate: dateKey(viewStart), templateDays: 0, windowDays: 0, appliedDays: 0 };
   if (!menuType) return result;
   const jours = normalizeDays(menuType.jours);
+  const windowDates = viewDates();
+  result.templateDays = jours.length;
+  result.windowDays = windowDates.length;
+  result.appliedDays = Math.min(jours.length, windowDates.length);
 
   if (mode === 'replace') {
     viewDates().forEach((day) => {
@@ -3398,17 +3767,18 @@ function applyMenuType(menuType, mode) {
 
   const missing = new Set();
   viewDates().forEach((day, index) => {
+    if (index >= result.appliedDays) return;
     const dateStr = dateKey(day);
     SLOTS.forEach((slot) => {
       const src = jours[index][slot.id];
-      const ids = { platId: src.platId, feculentId: src.feculentId, legumeId: src.legumeId };
+      const ids = { entreeId: src.entreeId, platId: src.platId, feculentId: src.feculentId, legumeId: src.legumeId };
       const present = CATEGORY_ORDER.filter((cat) => ids[CATEGORIES[cat].mealField]);
       if (!present.length) return;
 
       const key = mealKey(dateStr, slot.id);
       if (mode === 'fill' && state.meals[key]) { result.skippedFilled += 1; return; }
 
-      const patch = { platId: '', feculentId: '', legumeId: '', personnes: clampPersons(src.personnes) };
+      const patch = { entreeId: '', platId: '', feculentId: '', legumeId: '', personnes: clampPersons(src.personnes) };
       let valid = 0;
       present.forEach((cat) => {
         const field = CATEGORIES[cat].mealField;
@@ -3449,7 +3819,7 @@ function renderMenuTypes() {
 function menuTypePreviewLines(type) {
   const lines = [];
   const jours = normalizeDays(type.jours);
-  for (let i = 0; i < 7; i += 1) {
+  for (let i = 0; i < jours.length; i += 1) {
     SLOTS.forEach((slot) => {
       const s = jours[i][slot.id];
       const parts = [];
@@ -3488,7 +3858,7 @@ function renderMenuTypesList() {
         <div class="card-head">
           <div>
             <h3>${esc(type.nom)}</h3>
-            <p class="meta">📅 7 jours · ${meals} repas · modifié le ${esc(stampLabel(type.modifieLe))}</p>
+            <p class="meta">📅 ${normalizeDays(type.jours).length} jours · ${meals} repas · modifié le ${esc(stampLabel(type.modifieLe))}</p>
           </div>
         </div>
         ${lines.length ? `<ul class="mt-preview">${lines.map((l) => `<li>${l}</li>`).join('')}</ul>` : '<p class="hint">Modèle vide (aucun repas).</p>'}
@@ -3540,17 +3910,22 @@ function renderMenuTypeDaysHTML(rawJours) {
   return jours.map((dayData, index) => {
     const slotsHtml = SLOTS.map((slot) => {
       const s = dayData[slot.id];
-      const selects = CATEGORY_ORDER.map((cat) => {
+      const combos = CATEGORY_ORDER.map((cat) => {
         const c = CATEGORIES[cat];
-        const cls = 'select' + (cat === 'plats' ? ' sel-plat' : '');
-        const options = optionsHTML(state[cat], s[c.mealField] || '', c.optionLabel);
-        return `<select class="${cls}" data-field="${c.mealField}" aria-label="${esc(c.title)} (jour ${index + 1}, ${esc(slot.label.toLowerCase())})">${options}</select>`;
+        return comboHTML({
+          field: c.mealField,
+          value: s[c.mealField] || '',
+          placeholder: c.optionLabel,
+          source: 'cat:' + cat,
+          freeText: false,
+          label: `${c.title} (jour ${index + 1}, ${slot.label.toLowerCase()})`,
+        });
       }).join('');
       return `
         <div class="mt-slot" data-slot="${slot.id}">
           <div class="meal-tag ${slot.id}">${slot.label}</div>
           <div class="mt-slot-fields">
-            ${selects}
+            ${combos}
             <div class="stepper" title="Nombre de personnes">
               <button type="button" class="step" data-step="-1" aria-label="Une personne de moins">−</button>
               <input type="number" class="step-input" data-field="personnes" min="1" max="50" step="1" inputmode="numeric" aria-label="Nombre de personnes" value="${s.personnes}">
@@ -3568,7 +3943,7 @@ function renderMenuTypeDaysHTML(rawJours) {
   }).join('');
 }
 
-/* Lit le formulaire de l'éditeur → 7 jours normalisés */
+/* Lit le formulaire de l'éditeur → jours normalisés (longueur libre) */
 function readTemplateDays() {
   const jours = [];
   $$('#mt-editor-days .mt-day').forEach((dayEl) => {
@@ -3577,11 +3952,12 @@ function readTemplateDays() {
       const slotEl = dayEl.querySelector('.mt-slot[data-slot="' + slot.id + '"]');
       if (!slotEl) return;
       const valueOf = (field) => {
-        const el = slotEl.querySelector('select[data-field="' + field + '"]');
+        const el = slotEl.querySelector('.combo-value[data-field="' + field + '"]');
         return el ? el.value : '';
       };
       const personsEl = slotEl.querySelector('.step-input');
       day[slot.id] = {
+        entreeId: valueOf('entreeId'),
         platId: valueOf('platId'),
         feculentId: valueOf('feculentId'),
         legumeId: valueOf('legumeId'),
@@ -3601,10 +3977,12 @@ function updateTemplateSummaries() {
     let n = 0;
     SLOTS.forEach((slot) => {
       const s = jours[index] ? jours[index][slot.id] : null;
-      if (s && (s.platId || s.feculentId || s.legumeId)) n += 1;
+      if (menuSlotHasContent(s)) n += 1;
     });
     countEl.textContent = n ? n + ' repas' : 'vide';
   });
+  const totalEl = $('#mt-editor-count');
+  if (totalEl) totalEl.textContent = `${jours.length} jour${jours.length > 1 ? 's' : ''} dans ce modèle`;
 }
 
 function onEditorStepperClick(event) {
@@ -3615,6 +3993,31 @@ function onEditorStepperClick(event) {
   const input = slotEl.querySelector('.step-input');
   if (!input) return;
   input.value = clampPersons((Number(input.value) || DEFAULT_PERSONS) + Number(btn.dataset.step));
+  updateTemplateSummaries();
+}
+
+/* Ajoute / retire un jour dans l'éditeur de menu type (1 à 31 jours) */
+function onEditorAddDay() {
+  const jours = readTemplateDays();
+  if (jours.length >= MAX_DAYS_TO_SHOW) {
+    setInlineMsg($('#mt-editor-msg'), 'error', `Un menu type compte au maximum ${MAX_DAYS_TO_SHOW} jours.`);
+    return;
+  }
+  jours.push(normalizeMenuTypeDay(null));
+  $('#mt-editor-days').innerHTML = renderMenuTypeDaysHTML(jours);
+  hideInlineMsg($('#mt-editor-msg'));
+  updateTemplateSummaries();
+}
+
+function onEditorRemoveDay() {
+  const jours = readTemplateDays();
+  if (jours.length <= MIN_DAYS_TO_SHOW) {
+    setInlineMsg($('#mt-editor-msg'), 'error', 'Un menu type compte au minimum 1 jour.');
+    return;
+  }
+  jours.pop();
+  $('#mt-editor-days').innerHTML = renderMenuTypeDaysHTML(jours);
+  hideInlineMsg($('#mt-editor-msg'));
   updateTemplateSummaries();
 }
 
@@ -3717,8 +4120,13 @@ function openImportMenuTypeModal(id) {
   if (!type) return;
   pendingImportTypeId = id;
   const start = viewStart;
-  const end = addDays(start, DAYS_IN_VIEW - 1);
-  $('#mt-import-info').textContent = `Modèle « ${type.nom} » (${countMenuTypeMeals(type)} repas) — appliqué aux 7 jours affichés : du ${shortDate(start)} au ${shortDate(end)}.`;
+  const end = addDays(start, daysToShow() - 1);
+  const joursModele = normalizeDays(type.jours).length;
+  const joursAppliques = Math.min(joursModele, daysToShow());
+  const compat = joursModele > daysToShow()
+    ? ` Le modèle compte ${joursModele} jours : seuls les ${joursAppliques} premiers seront appliqués à la période affichée.`
+    : '';
+  $('#mt-import-info').textContent = `Modèle « ${type.nom} » (${countMenuTypeMeals(type)} repas) — appliqué aux ${daysToShow()} jours affichés : du ${shortDate(start)} au ${shortDate(end)}.${compat}`;
   $$('input[name="mt-import-mode"]').forEach((input) => { input.checked = input.value === 'fill'; });
   hideInlineMsg($('#mt-import-msg'));
   $('#mt-import-modal').hidden = false;
@@ -3737,10 +4145,10 @@ function confirmImportMenuType() {
   const checked = document.querySelector('input[name="mt-import-mode"]:checked');
   const mode = checked && checked.value === 'replace' ? 'replace' : 'fill';
   const start = viewStart;
-  const end = addDays(start, DAYS_IN_VIEW - 1);
+  const end = addDays(start, daysToShow() - 1);
 
   if (mode === 'replace') {
-    const ok = window.confirm(`Remplacer tous les repas des 7 jours affichés (${shortDate(start)} → ${shortDate(end)}) par le modèle « ${type.nom} » ?`);
+    const ok = window.confirm(`Remplacer tous les repas de la période affichée (${shortDate(start)} → ${shortDate(end)}) par le modèle « ${type.nom} » ?`);
     if (!ok) return;
   }
 
@@ -3752,10 +4160,14 @@ function confirmImportMenuType() {
   if (res.removed) parts.push(`${res.removed} ancien${res.removed > 1 ? 's' : ''} repas retiré${res.removed > 1 ? 's' : ''}`);
   if (res.skippedFilled) parts.push(`${res.skippedFilled} créneau${res.skippedFilled > 1 ? 'x' : ''} déjà rempli${res.skippedFilled > 1 ? 's' : ''} conservé${res.skippedFilled > 1 ? 's' : ''}`);
   if (res.missing.length) parts.push(`⚠️ ${res.missing.length} référence${res.missing.length > 1 ? 's' : ''} introuvable${res.missing.length > 1 ? 's' : ''} ignorée${res.missing.length > 1 ? 's' : ''}`);
+  if (res.templateDays > res.appliedDays) {
+    const reste = res.templateDays - res.appliedDays;
+    parts.push(`${reste} jour${reste > 1 ? 's' : ''} du modèle non appliqué${reste > 1 ? 's' : ''} (période affichée plus courte)`);
+  }
 
   const text = parts.length ? parts.join(' · ') : 'Aucun repas à importer (modèle vide ou créneaux déjà remplis).';
   const kind = res.missing.length ? 'error' : (res.written ? 'ok' : 'info');
-  setInlineMsg($('#menutypes-msg'), kind, `Import du menu type « ${type.nom} » sur les 7 jours du ${shortDate(start)} au ${shortDate(end)} : ${text}.`);
+  setInlineMsg($('#menutypes-msg'), kind, `Import du menu type « ${type.nom} » sur les ${daysToShow()} jours du ${shortDate(start)} au ${shortDate(end)} : ${text}.`);
   showToast(res.written ? `Menu type importé : ${res.written} repas ✅` : 'Aucun repas importé');
   if (res.written) showTab('planning');
 }

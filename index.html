@@ -17,7 +17,7 @@
     <span class="brand-emoji" aria-hidden="true">🍽️</span>
     <div>
       <h1>Gestion des menus</h1>
-      <p class="subtitle">Plats · féculents · légumes · liste de courses · Google Calendar</p>
+      <p class="subtitle">Entrées · plats · féculents · légumes · courses · Google Calendar</p>
     </div>
   </div>
 </header>
@@ -34,10 +34,11 @@
 <main>
   <!-- ==================== CATALOGUE ==================== -->
   <section id="tab-catalogue" class="tab-panel" role="tabpanel">
-    <div class="segmented segmented-3" id="catalogue-switch">
+    <div class="segmented segmented-4" id="catalogue-switch">
       <button class="seg active" type="button" data-cat="plats">Plats <span class="seg-count" id="count-plats">0</span></button>
       <button class="seg" type="button" data-cat="feculents">Féculents <span class="seg-count" id="count-feculents">0</span></button>
       <button class="seg" type="button" data-cat="legumes">Légumes <span class="seg-count" id="count-legumes">0</span></button>
+      <button class="seg" type="button" data-cat="entrees">Entrées <span class="seg-count" id="count-entrees">0</span></button>
     </div>
 
     <div class="panel-head">
@@ -62,7 +63,7 @@
     <div class="week-actions">
       <button class="btn ghost small" type="button" id="btn-start-date">↺ Retour à la date de départ</button>
       <button class="btn ghost small" type="button" id="btn-save-week-template">💾 Enregistrer comme menu type</button>
-      <span class="hint">Plat principal, féculent et légume sont tous facultatifs.</span>
+      <span class="hint">Entrée, plat, féculent et légume sont tous facultatifs. Tape les premières lettres pour filtrer.</span>
     </div>
 
     <div id="planning-list" class="days"></div>
@@ -111,7 +112,12 @@
       <div class="manual-row">
         <input type="number" id="manual-qty" placeholder="Qté" min="0" step="any" inputmode="decimal" value="1" aria-label="Quantité">
         <input type="text" id="manual-unit" placeholder="Unité" list="units-list" value="pièce" autocomplete="off" aria-label="Unité">
-        <input type="text" id="manual-aisle" placeholder="Rayon (optionnel)" list="aisles-list" autocomplete="off" aria-label="Rayon">
+        <div class="combo" data-combo data-source="aisles" data-free="1" id="manual-aisle-combo">
+          <input type="text" class="combo-input" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Rayon (optionnel)" autocomplete="off" spellcheck="false" aria-label="Rayon">
+          <button type="button" class="combo-clear" aria-label="Effacer le rayon" tabindex="-1">✕</button>
+          <input type="hidden" class="combo-value" value="">
+          <ul class="combo-list" role="listbox" hidden></ul>
+        </div>
         <button class="btn primary" type="submit">＋ Ajouter</button>
       </div>
     </form>
@@ -136,7 +142,7 @@
         <h2>📋 Menus types</h2>
         <button class="btn primary" type="button" id="btn-new-menu-type">＋ Créer un menu type</button>
       </div>
-      <p class="hint">Un menu type est un modèle de semaine (Jour 1 → Jour 7, <strong>sans dates</strong>) que tu peux réutiliser sur n'importe quelle semaine du planning.</p>
+      <p class="hint">Un menu type est un modèle de jours (Jour 1 → Jour n, <strong>sans dates</strong>) que tu peux réutiliser sur n'importe quelle période du planning.</p>
       <p class="inline-msg" id="menutypes-msg" hidden></p>
       <div id="menutypes-cards" class="cards"></div>
     </div>
@@ -150,6 +156,11 @@
         <input type="text" id="mt-editor-name" maxlength="60" placeholder="Ex. Semaine classique" autocomplete="off">
       </label>
       <div id="mt-editor-days" class="mt-days"></div>
+      <div class="mt-days-tools">
+        <button class="btn ghost small" type="button" id="btn-mt-add-day">＋ Ajouter un jour</button>
+        <button class="btn ghost small" type="button" id="btn-mt-remove-day">− Retirer le dernier jour</button>
+        <span class="hint" id="mt-editor-count"></span>
+      </div>
       <div class="mt-actions">
         <button class="btn ghost" type="button" id="btn-mt-editor-cancel">Annuler</button>
         <button class="btn primary" type="button" id="btn-mt-editor-save">💾 Enregistrer un menu type</button>
@@ -161,15 +172,21 @@
   <!-- ==================== OPTIONS ==================== -->
   <section id="tab-options" class="tab-panel" role="tabpanel" hidden>
     <section class="panel">
-      <h2>📅 Date de début des repas</h2>
-      <p class="hint">Les 7 jours affichés dans le Planning démarrent à cette date (ce n'est pas obligatoirement un lundi).</p>
+      <h2>📅 Date de début et période affichée</h2>
+      <p class="hint">La période du Planning démarre à cette date (ce n'est pas obligatoirement un lundi). Elle s'applique partout : planning, liste de courses, export .ics, envoi Google Calendar et « Enregistrer comme menu type ».</p>
       <div class="options-grid">
         <label class="field">
           <span>Date de début</span>
           <input type="date" id="opt-start">
         </label>
         <button class="btn" type="button" id="btn-next-monday">↺ Réinitialiser au lundi prochain</button>
+        <label class="field">
+          <span>Nombre de jours à afficher (1 à 31)</span>
+          <input type="number" id="opt-days" min="1" max="31" step="1" inputmode="numeric">
+        </label>
       </div>
+      <p class="hint">7 = une semaine · 1 = la journée seulement · 14 = deux semaines.</p>
+      <p class="inline-msg" id="opt-days-msg" hidden></p>
     </section>
 
     <section class="panel">
@@ -259,16 +276,6 @@
       <p class="inline-msg" id="ai-msg" hidden></p>
     </section>
 
-    <section class="panel" id="preset-panel">
-      <h2>📚 Catalogue usuel</h2>
-      <p class="hint">15 plats principaux, 15 féculents et 15 légumes de la cuisine française du quotidien, avec leurs ingrédients pour 4 personnes. Les éléments déjà présents (même nom) sont ignorés : rien n'est écrasé ni supprimé.</p>
-      <div class="gcal-actions">
-        <button class="btn" type="button" id="btn-preset">📚 Charger le catalogue usuel</button>
-        <button class="btn" type="button" id="btn-ai-preset">✨ Générer le catalogue usuel avec l'IA</button>
-      </div>
-      <p class="inline-msg" id="preset-msg" hidden></p>
-    </section>
-
     <section class="panel" id="data-panel">
       <h2>💾 Sauvegarde et partage</h2>
       <p class="hint">Exporte toutes tes données dans un seul fichier (catalogue, repas enregistrés, liste de courses, réglages) pour les sauvegarder ou les donner à un proche. Tes clés API et ton Client ID Google ne sont jamais inclus dans le fichier.</p>
@@ -278,6 +285,29 @@
         <input type="file" id="import-file" accept=".json,application/json" hidden>
       </div>
       <p class="inline-msg" id="data-msg" hidden></p>
+    </section>
+
+    <section class="panel" id="aisles-panel">
+      <h2>🏷️ Rayons du magasin</h2>
+      <p class="hint">Liste unique et partagée entre le catalogue (rayons des ingrédients) et la liste de courses (articles manuels) : un rayon créé d'un côté apparaît de l'autre.</p>
+      <div id="aisles-manager" class="aisles-manager"></div>
+      <div class="aisles-merge">
+        <h4>🔀 Fusionner des rayons</h4>
+        <p class="hint">Coche au moins deux rayons ci-dessus, indique le rayon cible (existant ou nouveau), puis fusionne : tous les ingrédients du catalogue et tous les articles manuels sont mis à jour.</p>
+        <div class="options-grid">
+          <div class="field">
+            <span class="field-label">Rayon cible</span>
+            <div class="combo" data-combo data-source="aisles" data-free="1" id="aisle-merge-target">
+              <input type="text" class="combo-input" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Ex. Fruits et légumes" autocomplete="off" spellcheck="false" aria-label="Rayon cible de la fusion">
+              <button type="button" class="combo-clear" aria-label="Effacer le rayon cible" tabindex="-1">✕</button>
+              <input type="hidden" class="combo-value" value="">
+              <ul class="combo-list" role="listbox" hidden></ul>
+            </div>
+          </div>
+          <button class="btn" type="button" id="btn-merge-aisles">🔀 Fusionner les rayons cochés</button>
+        </div>
+      </div>
+      <p class="inline-msg" id="aisles-msg" hidden></p>
     </section>
   </section>
 </main>
@@ -299,7 +329,8 @@
       <label class="field">
         <span>Catégorie</span>
         <select id="item-category">
-          <option value="plats">Plat principal</option>
+          <option value="entrees">Entrée</option>
+          <option value="plats" selected>Plat principal</option>
           <option value="feculents">Féculent</option>
           <option value="legumes">Légume</option>
         </select>
@@ -382,7 +413,7 @@
         </label>
         <label class="mt-radio">
           <input type="radio" name="mt-import-mode" value="replace">
-          <span><strong>Remplacer toute la semaine</strong><br><span class="hint">Les repas existants de ces 7 jours sont effacés puis remplacés par le modèle.</span></span>
+          <span><strong>Remplacer toute la période</strong><br><span class="hint">Tous les repas existants de la période affichée sont effacés puis remplacés par le modèle.</span></span>
         </label>
       </div>
       <p class="inline-msg" id="mt-import-msg" hidden></p>
@@ -397,7 +428,6 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <datalist id="units-list"></datalist>
-<datalist id="aisles-list"></datalist>
 <datalist id="ingredients-list"></datalist>
 <datalist id="gemini-models"></datalist>
 

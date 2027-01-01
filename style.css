@@ -266,8 +266,7 @@ select {
 }
 
 @media (min-width: 900px) {
-  .meal-fields { grid-template-columns: 1fr 1fr 1fr auto; }
-  .meal-fields .sel-plat,
+  .meal-fields { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }
   .meal-fields .stepper { grid-column: auto; }
 }
 
@@ -456,7 +455,7 @@ select {
   border-radius: var(--radius-sm);
 }
 .ing-row .ing-name { grid-column: 1 / -1; }
-.ing-row .ing-aisle { grid-column: 1 / 2; }
+.ing-row .combo { grid-column: 1 / 2; }
 .ing-row .btn { grid-column: 2 / 3; justify-self: end; align-self: center; }
 .modal-footer { display: flex; gap: 8px; justify-content: flex-end; }
 
@@ -579,8 +578,7 @@ code {
 .mt-slot-fields .sel-plat { grid-column: 1 / -1; }
 .mt-slot-fields .stepper { grid-column: 1 / -1; }
 @media (min-width: 900px) {
-  .mt-slot-fields { grid-template-columns: 1fr 1fr 1fr auto; }
-  .mt-slot-fields .sel-plat,
+  .mt-slot-fields { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }
   .mt-slot-fields .stepper { grid-column: auto; }
 }
 .mt-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
@@ -601,6 +599,73 @@ code {
   cursor: pointer;
 }
 .mt-radio input { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 3px; accent-color: var(--primary); }
+
+/* ---------- V4 : combobox « recherchable » ---------- */
+.combo { position: relative; min-width: 0; }
+.combo-input {
+  width: 100%;
+  padding-right: 36px;
+  text-overflow: ellipsis;
+}
+.combo-clear {
+  position: absolute; top: 50%; right: 4px;
+  transform: translateY(-50%);
+  width: 30px; height: 30px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted);
+  font-size: .85rem; line-height: 1; cursor: pointer;
+}
+.combo-clear:hover { background: var(--surface-2); color: var(--text); }
+.combo-value { display: none; }
+.combo-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60;
+  margin: 0; padding: 4px;
+  max-height: 260px; overflow-y: auto;
+  display: grid; gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  list-style: none;
+}
+.combo-opt {
+  display: flex; align-items: center;
+  min-height: 44px; padding: 8px 10px;
+  border-radius: 9px;
+  font-size: .92rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.combo-opt.active, .combo-opt:hover { background: var(--primary-soft); }
+.combo-opt.selected { font-weight: 700; }
+.combo-opt.combo-create { color: var(--primary-dark); font-weight: 600; }
+.combo-empty { padding: 10px; color: var(--muted); font-size: .85rem; }
+
+/* ---------- V4 : catalogue à 4 filtres ---------- */
+.segmented-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.segmented-4 .seg { font-size: .74rem; padding: 6px 3px; gap: 4px; }
+.segmented-4 .seg-count { padding: 1px 5px; font-size: .68rem; }
+@media (min-width: 560px) {
+  .segmented-4 .seg { font-size: .9rem; padding: 6px 6px; }
+}
+
+/* ---------- V4 : éditeur de menu type (jours variables) ---------- */
+.mt-days-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* ---------- V4 : gestionnaire de rayons ---------- */
+.aisles-manager { display: grid; gap: 6px; }
+.aisle-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.aisle-check { display: inline-flex; align-items: center; gap: 10px; flex: 1 1 auto; min-height: 40px; cursor: pointer; }
+.aisle-check input { flex: 0 0 auto; width: 20px; height: 20px; accent-color: var(--primary); }
+.aisle-row .btn { flex: 0 0 auto; }
+.aisles-merge { display: grid; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
 
 /* ---------- Impression ---------- */
 @media print {

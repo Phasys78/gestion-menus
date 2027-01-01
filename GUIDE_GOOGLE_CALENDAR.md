@@ -107,8 +107,8 @@ La session dure environ 1 heure (jeton Google). Au-delà, le statut repasse à �
 
 ## 7. Ce que fait (et ne fait pas) l'envoi
 
-- Un événement par repas des **7 jours affichés**, aux heures et durées définies dans Options.
-- Titre = `Plat + Féculent + Légume` (les catégories vides sont ignorées) ; la description contient les ingrédients recalculés pour le nombre de personnes.
+- Un événement par repas de la **période affichée** (7 jours par défaut, réglable dans Options → « Nombre de jours à afficher »), aux heures et durées définies dans Options.
+- Titre = `Entrée + Plat + Féculent + Légume` (les catégories vides sont ignorées) ; la description contient les ingrédients recalculés pour le nombre de personnes.
 - **Un seul événement par créneau** : si tu renvoies, l'événement existant est mis à jour (pas de doublon) ; les événements créés par l'appli qui ne correspondent plus à un repas sont supprimés (une confirmation te les liste avant).
 - Les événements sont créés dans le **calendrier cible** choisi dans Options (`primary` par défaut). Si tu changes de calendrier cible plus tard, les événements déjà envoyés dans l'ancien n'y sont pas supprimés automatiquement.
 - L'appli ne touche **jamais** aux autres événements de ton agenda (rendez-vous, anniversaires…) : seuls les événements portant son marqueur interne sont gérés.
