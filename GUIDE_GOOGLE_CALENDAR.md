@@ -124,6 +124,7 @@ La session dure environ 1 heure (jeton Google). Au-delà, le statut repasse à �
 | « Client ID invalide » | Vérifie qu'il se termine par `.apps.googleusercontent.com` et qu'il n'y a pas d'espace. |
 | « Google refuse l'accès (403) » | L'API **Google Calendar** n'est pas activée sur le projet (§2). |
 | 403 au moment d'envoyer les repas | Le **calendrier cible** n'est pas modifiable par ton compte : partage-le en « Modifier », ou remets `primary` dans Options. |
+| 404 / « Calendrier introuvable » au moment d'envoyer les repas | L'**ID du calendrier cible** est erroné (le plus souvent : c'est le **nom** affiché du calendrier qui a été saisi, ex. « Repas famille »). Remets `primary`, ou colle l'**ID** copié dans Google Calendar → ⚙️ Paramètres du calendrier → « Intégrer le calendrier » (du type `xxxx@group.calendar.google.com`). |
 | La fenêtre Google ne s'ouvre pas | Autorise les pop-ups pour cette page, ou désactive un bloqueur de pop-ups. |
 | Statut « Déconnecté » après 1 h | Normal : reclique sur « Se connecter ». |
 

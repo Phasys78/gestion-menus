@@ -35,10 +35,10 @@
   <!-- ==================== CATALOGUE ==================== -->
   <section id="tab-catalogue" class="tab-panel" role="tabpanel">
     <div class="segmented segmented-4" id="catalogue-switch">
+      <button class="seg" type="button" data-cat="entrees">Entrées <span class="seg-count" id="count-entrees">0</span></button>
       <button class="seg active" type="button" data-cat="plats">Plats <span class="seg-count" id="count-plats">0</span></button>
       <button class="seg" type="button" data-cat="feculents">Féculents <span class="seg-count" id="count-feculents">0</span></button>
       <button class="seg" type="button" data-cat="legumes">Légumes <span class="seg-count" id="count-legumes">0</span></button>
-      <button class="seg" type="button" data-cat="entrees">Entrées <span class="seg-count" id="count-entrees">0</span></button>
     </div>
 
     <div class="panel-head">
@@ -224,7 +224,8 @@
         <span>Calendrier cible</span>
         <input type="text" id="opt-gcal-calendar" placeholder="primary (ou ID d’un calendrier partagé)" autocomplete="off" spellcheck="false">
       </label>
-      <p class="hint">« primary » = ton agenda principal. Pour un calendrier partagé (ex. « Repas famille ») : Google Calendar → ⚙️ Paramètres du calendrier → « Intégrer le calendrier » → copie l’ID (du type <code>xxxx@group.calendar.google.com</code>). Ce calendrier doit être partagé en « Modifier » avec ton compte.</p>
+      <p class="inline-msg" id="opt-gcal-calendar-msg" hidden></p>
+      <p class="hint">« primary » = ton agenda principal. Pour un calendrier partagé (ex. « Repas famille ») : Google Calendar → ⚙️ Paramètres du calendrier → « Intégrer le calendrier » → copie l’<strong>ID</strong> (du type <code>xxxx@group.calendar.google.com</code>). ⚠️ Le <strong>nom affiché</strong> du calendrier (« Repas famille ») ne fonctionne pas : il faut son ID. Ce calendrier doit être partagé en « Modifier » avec ton compte.</p>
       <p class="hint">Comment obtenir le Client ID gratuitement : <a href="GUIDE_GOOGLE_CALENDAR.md" target="_blank" rel="noopener">GUIDE_GOOGLE_CALENDAR.md</a></p>
       <div class="gcal-row">
         <span class="gcal-status" id="gcal-status"><span class="dot" aria-hidden="true"></span><span id="gcal-status-text">Déconnecté</span></span>

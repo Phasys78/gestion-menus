@@ -2102,9 +2102,30 @@ function applyOptionChange(input) {
     return;
   }
   if (id === 'opt-gcal-calendar') {
-    opt.google.calendarId = input.value.trim() || 'primary';
+    const raw = input.value.trim();
+    const calMsg = $('#opt-gcal-calendar-msg');
+    if (!raw) {
+      opt.google.calendarId = 'primary';
+      saveState();
+      input.value = opt.google.calendarId;
+      setInlineMsg(calMsg, 'ok', 'Calendrier cible : agenda principal (« primary »).');
+      renderGoogleStatus();
+      showToast('Calendrier cible : agenda principal');
+      return;
+    }
+    if (!googleCalendarIdLooksValid(raw)) {
+      /* Refusé : un nom de calendrier ne peut pas être utilisé comme ID (Google répondrait 404) */
+      input.value = opt.google.calendarId || 'primary';
+      setInlineMsg(calMsg, 'error', `« ${raw} » ne ressemble pas à un identifiant de calendrier : laisse « primary » ou colle l\u2019ID copié dans Google Calendar (du type xxxx@group.calendar.google.com). Le nom affiché du calendrier ne fonctionne pas.`);
+      renderGoogleStatus();
+      return;
+    }
+    opt.google.calendarId = raw.toLowerCase() === 'primary' ? 'primary' : raw;
     saveState();
     input.value = opt.google.calendarId;
+    setInlineMsg(calMsg, 'ok', opt.google.calendarId === 'primary'
+      ? 'Calendrier cible : agenda principal (« primary »).'
+      : `Calendrier cible : ${opt.google.calendarId}.`);
     renderGoogleStatus();
     showToast(opt.google.calendarId === 'primary' ? 'Calendrier cible : agenda principal' : 'Calendrier cible enregistré');
     return;
@@ -2628,6 +2649,19 @@ function googleCalendarId() {
   return String(value || '').trim() || 'primary';
 }
 
+/*
+  V4.1 — Un identifiant de calendrier Google est soit « primary », soit un ID
+  du type xxxx@group.calendar.google.com (ou l'adresse du compte propriétaire).
+  Le NOM affiché du calendrier (« Repas famille ») n'est pas un ID : Google
+  répond alors 404 et l'envoi échoue.
+*/
+function googleCalendarIdLooksValid(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return false;
+  if (v.toLowerCase() === 'primary') return true;
+  return /^[^\s/@]+@[^\s/@]+$/.test(v);
+}
+
 function googleCalendarPath() {
   return '/calendars/' + encodeURIComponent(googleCalendarId()) + '/events';
 }
@@ -2661,6 +2695,8 @@ function renderGoogleStatus() {
     setInlineMsg(msgEl, 'info', 'Connexion Google indisponible : la page est ouverte en « file:// ». Google exige une page servie en http://localhost ou https:// (voir GUIDE_GOOGLE_CALENDAR.md). L\u2019export .ics reste disponible.');
   } else if (!configured) {
     setInlineMsg(msgEl, 'info', 'Colle ton Google Client ID ci-dessus (guide : GUIDE_GOOGLE_CALENDAR.md), puis clique sur « Se connecter ».');
+  } else if (!googleCalendarIdLooksValid(state.options.google.calendarId)) {
+    setInlineMsg(msgEl, 'error', `Calendrier cible invalide (« ${state.options.google.calendarId} ») : Google répondrait 404. Mets « primary » ou l\u2019ID du calendrier dans Options → Calendrier cible.`);
   } else if (!connected) {
     setInlineMsg(msgEl, 'info', 'Client ID enregistré. Clique sur « Se connecter à Google Calendar » pour autoriser l\u2019accès à ton agenda.');
   } else {
@@ -2671,9 +2707,12 @@ function renderGoogleStatus() {
   }
 
   const count = buildMealEvents().length;
-  sendBtn.disabled = !connected || !protocolOk || count === 0;
+  const calendarOk = googleCalendarIdLooksValid(state.options.google.calendarId);
+  sendBtn.disabled = !connected || !protocolOk || count === 0 || !calendarOk;
   if (!protocolOk) {
     infoEl.textContent = 'Connexion Google impossible en file:// : utilise l\u2019export .ics ci-dessous.';
+  } else if (!calendarOk) {
+    infoEl.textContent = 'Calendrier cible invalide : corrige-le dans Options → Calendrier cible (« primary » ou l\u2019ID du type xxxx@group.calendar.google.com).';
   } else if (!connected) {
     infoEl.textContent = 'Connecte-toi à Google Calendar dans l\u2019onglet Options pour activer l\u2019envoi direct.';
   } else if (!count) {
@@ -2799,7 +2838,8 @@ async function googleApiFetch(path, options) {
   return { ok: res.ok, status: res.status, data: data };
 }
 
-function googleApiError(res, action) {
+function googleApiError(res, action, opts) {
+  const options = opts || {};
   const status = res ? res.status : 0;
   const apiMsg = res && res.data && res.data.error && res.data.error.message ? String(res.data.error.message) : '';
   let msg;
@@ -2807,6 +2847,11 @@ function googleApiError(res, action) {
     msg = 'Session Google expirée : reconnecte-toi dans l\u2019onglet Options.';
   } else if (status === 403) {
     msg = `Google refuse l\u2019accès (${action}) : vérifie que l\u2019API Google Calendar est activée dans ta console et que le quota n\u2019est pas atteint.` + (apiMsg ? ' Détail : ' + apiMsg : '');
+  } else if ((status === 404 || status === 410) && options.calendarLevel) {
+    /* 404 « niveau calendrier » : l'ID du calendrier cible est faux ou non partagé */
+    msg = `Calendrier introuvable : « ${googleCalendarId()} » n\u2019existe pas ou n\u2019est pas partagé avec ton compte (Google a répondu ${status}).`
+      + ' Laisse « primary » ou colle l\u2019ID copié dans Google Calendar → ⚙️ Paramètres du calendrier → « Intégrer le calendrier » (du type xxxx@group.calendar.google.com) : le nom affiché du calendrier ne fonctionne pas.'
+      + (apiMsg ? ' Détail : ' + apiMsg : '');
   } else if (status === 404 || status === 410) {
     msg = 'Événement introuvable dans l\u2019agenda (déjà supprimé ?).';
   } else if (status === 429) {
@@ -2836,7 +2881,8 @@ async function googleListAppEvents(timeMin, timeMax) {
   do {
     const qs = base.toString() + (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : '');
     const res = await googleApiFetch(googleCalendarPath() + '?' + qs, { method: 'GET' });
-    if (!res.ok) throw googleApiError(res, 'lecture de l\u2019agenda');
+    /* Un 404 ici signifie « calendrier cible introuvable », pas « événement introuvable » */
+    if (!res.ok) throw googleApiError(res, 'lecture de l\u2019agenda', { calendarLevel: true });
     const data = res.data || {};
     (data.items || []).forEach((ev) => events.push(ev));
     pageToken = data.nextPageToken || '';
@@ -2928,7 +2974,7 @@ async function syncToGoogleCalendar() {
           if (res.status !== 404 && res.status !== 410) throw googleApiError(res, 'mise à jour');
         }
         const res2 = await googleApiFetch(googleCalendarPath(), { method: 'POST', body: googleEventBody(ev) });
-        if (!res2.ok) throw googleApiError(res2, 'création');
+        if (!res2.ok) throw googleApiError(res2, 'création', { calendarLevel: true });
         created += 1;
       } catch (err) {
         if (err && err.status === 401) throw err;
