@@ -618,8 +618,15 @@ code {
 }
 .combo-clear:hover { background: var(--surface-2); color: var(--text); }
 .combo-value { display: none; }
+/*
+  V4.1-fix — la liste est en position: fixed et placée en JS par comboPlaceList() :
+  elle échappe ainsi au rognage des conteneurs (.day et .mt-day ont overflow: hidden,
+  .modal a overflow: auto). Un simple position: absolute était coupé au bord de la carte,
+  rendant la liste invisible pour le repas du soir (dernier de la journée).
+  z-index 150 : au-dessus de la modale (100), sous le toast (200).
+*/
 .combo-list {
-  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60;
+  position: fixed; left: 0; top: 0; z-index: 150;
   margin: 0; padding: 4px;
   max-height: 260px; overflow-y: auto;
   display: grid; gap: 2px;

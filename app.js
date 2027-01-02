@@ -1174,6 +1174,43 @@ function comboCloseAll() {
   comboOpenEl = null;
 }
 
+const COMBO_LIST_MAX_HEIGHT = 260;
+
+/*
+  V4.1-fix — Place la liste en coordonnées écran (position: fixed).
+  La liste n'est plus rognée par les cartes à overflow: hidden (.day, .mt-day) ni par
+  la modale (overflow: auto). Elle s'ouvre vers le bas, et bascule vers le haut
+  quand il manque de la place en dessous.
+*/
+function comboPlaceList(comboEl) {
+  if (!comboEl) return;
+  const input = comboEl.querySelector('.combo-input');
+  const list = comboEl.querySelector('.combo-list');
+  if (!input || !list || list.hidden) return;
+
+  const rect = input.getBoundingClientRect();
+  const margin = 8;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+
+  const width = Math.max(160, Math.min(rect.width, vw - margin * 2));
+  list.style.width = width + 'px';
+  list.style.left = Math.max(margin, Math.min(rect.left, vw - width - margin)) + 'px';
+
+  list.style.maxHeight = COMBO_LIST_MAX_HEIGHT + 'px';
+  const natural = Math.min(list.scrollHeight, COMBO_LIST_MAX_HEIGHT);
+  const spaceBelow = vh - rect.bottom - margin - 4;
+  const spaceAbove = rect.top - margin - 4;
+  const openUp = spaceBelow < natural && spaceAbove > spaceBelow;
+  /* la liste ne doit jamais dépasser la fenêtre, même si le champ est hors écran */
+  const available = Math.max(96, Math.min(vh - margin * 2, openUp ? spaceAbove : spaceBelow));
+  const height = Math.min(natural, available);
+  list.style.maxHeight = Math.min(COMBO_LIST_MAX_HEIGHT, available) + 'px';
+  const top = openUp ? rect.top - 4 - height : rect.bottom + 4;
+  const maxTop = Math.max(margin, vh - margin - height);
+  list.style.top = Math.min(Math.max(margin, top), maxTop) + 'px';
+}
+
 function comboRenderList(comboEl, query) {
   if (!comboEl) return;
   comboCloseAll();
@@ -1213,6 +1250,7 @@ function comboRenderList(comboEl, query) {
 
   list.innerHTML = rows.join('');
   list.hidden = false;
+  comboPlaceList(comboEl);
   input.setAttribute('aria-expanded', 'true');
   comboOpenEl = comboEl;
 }
@@ -1309,6 +1347,24 @@ function bindComboEvents() {
     const comboEl = input.closest('.combo');
     if (comboEl.dataset.dirty === '1') comboRevert(comboEl);
     comboClose(comboEl);
+  });
+
+  /*
+    La liste est en position: fixed : on la replace quand la page (ou la modale) défile
+    ou quand la fenêtre change de taille. Les défilements de la liste elle-même sont ignorés.
+  */
+  window.addEventListener('scroll', (event) => {
+    if (!comboOpenEl) return;
+    const list = comboOpenEl.querySelector('.combo-list');
+    const target = event.target;
+    /* un scroll émis sur window n'a pas de cible « Node » : on ne teste contains() que sur un vrai nœud */
+    const fromList = !!(list && target && (target === list || (target.nodeType && list.contains(target))));
+    if (fromList) return;
+    comboPlaceList(comboOpenEl);
+  }, true);
+
+  window.addEventListener('resize', () => {
+    if (comboOpenEl) comboPlaceList(comboOpenEl);
   });
 }
 
